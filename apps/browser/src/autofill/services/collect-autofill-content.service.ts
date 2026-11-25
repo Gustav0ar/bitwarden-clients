@@ -984,6 +984,21 @@ export class CollectAutofillContentService implements CollectAutofillContentServ
       this.getPropertyOrAttribute(element, AUTOFILL_ATTRIBUTES.AUTOCOMPLETE_TYPE);
 
     if (
+      value?.toLowerCase() === AutoFillConstants.AutocompleteNewPassword &&
+      elementIsInputElement(element) &&
+      element.type === "tel" &&
+      element.id === "accountId" &&
+      element.name === "accountId" &&
+      element.form?.id === "loginData"
+    ) {
+      const { origin, pathname } = new URL(element.ownerDocument.URL);
+      if (origin === "https://sso.acesso.gov.br" && pathname === "/login") {
+        // Gov.br uses the CPF as the username on the first step of sign-in.
+        return "username";
+      }
+    }
+
+    if (
       elementIsInputElement(element) &&
       (element.type === "password" || element.type === "text") &&
       /^(?:digite\s+(?:sua\s+)?)?senha\s+atual$/i.test(element.placeholder.trim())
@@ -1936,9 +1951,15 @@ export class CollectAutofillContentService implements CollectAutofillContentServ
       "data-stripe": () => updateAttribute(AUTOFILL_ATTRIBUTES.DATA_STRIPE),
       disabled: () =>
         (dataTarget.disabled = this.getAttributeBoolean(element, AUTOFILL_ATTRIBUTES.DISABLED)),
-      id: () => updateAttribute("htmlID"),
+      id: () => {
+        updateAttribute("htmlID");
+        dataTarget.autoCompleteType = this.getAutoCompleteAttribute(element);
+      },
       maxlength: () => (dataTarget.maxLength = this.getAutofillFieldMaxLength(element)),
-      name: () => updateAttribute("htmlName"),
+      name: () => {
+        updateAttribute("htmlName");
+        dataTarget.autoCompleteType = this.getAutoCompleteAttribute(element);
+      },
       placeholder: () => {
         updateAttribute(AUTOFILL_ATTRIBUTES.PLACEHOLDER);
         dataTarget.autoCompleteType = this.getAutoCompleteAttribute(element);

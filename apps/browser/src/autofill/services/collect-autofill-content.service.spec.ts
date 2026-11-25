@@ -114,6 +114,27 @@ describe("CollectAutofillContentService", () => {
         });
     });
 
+    it.each([
+      ["https://sso.acesso.gov.br/login?client_id=example", "username"],
+      ["https://sso.acesso.gov.br/other", "new-password"],
+      ["https://example.com/login", "new-password"],
+    ])("classifies the CPF input on %s as %s", async (url, autocomplete) => {
+      jest.spyOn(document, "URL", "get").mockReturnValue(url);
+      document.body.innerHTML = `
+        <form id="loginData" method="post" autocomplete="off">
+          <label for="cpf">CPF</label>
+          <input id="accountId" name="accountId" type="tel" inputmode="numeric"
+            placeholder="Digite seu CPF" autocomplete="new-password" />
+        </form>
+      `;
+
+      const details = await collectAutofillContentService.getPageDetails();
+
+      expect(details.fields).toEqual([
+        expect.objectContaining({ htmlID: "accountId", autoCompleteType: autocomplete }),
+      ]);
+    });
+
     it.each(["new-password", "off"])(
       "recognizes a current password prompt with autocomplete=%s",
       async (autocomplete) => {

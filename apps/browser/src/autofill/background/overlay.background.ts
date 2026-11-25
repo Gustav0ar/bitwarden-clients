@@ -187,7 +187,7 @@ export class OverlayBackground implements OverlayBackgroundInterface {
   private focusedFieldData: FocusedFieldData | null = null;
   private allFieldData: AutofillField[] = [];
   private isFieldCurrentlyFocused: boolean = false;
-  private isFieldCurrentlyFilling: boolean = false;
+  private readonly fillingFramesByTab = new Map<number, Map<number, string | undefined>>();
   private isInlineMenuButtonVisible: boolean = false;
   private isInlineMenuListVisible: boolean = false;
   private showPasskeysLabelsWithinInlineMenu: boolean = false;
@@ -210,8 +210,9 @@ export class OverlayBackground implements OverlayBackgroundInterface {
     updateIsFieldCurrentlyFocused: ({ message, sender }) =>
       this.updateIsFieldCurrentlyFocused(message, sender),
     checkIsFieldCurrentlyFocused: () => this.checkIsFieldCurrentlyFocused(),
-    updateIsFieldCurrentlyFilling: ({ message }) => this.updateIsFieldCurrentlyFilling(message),
-    checkIsFieldCurrentlyFilling: () => this.checkIsFieldCurrentlyFilling(),
+    updateIsFieldCurrentlyFilling: ({ message, sender }) =>
+      this.updateIsFieldCurrentlyFilling(message, sender),
+    checkIsFieldCurrentlyFilling: ({ sender }) => this.checkIsFieldCurrentlyFilling(sender),
     getAutofillInlineMenuVisibility: () => this.getInlineMenuVisibility(),
     openAutofillInlineMenu: ({ message, sender }) =>
       this.withSenderTab(sender, () =>
@@ -458,6 +459,8 @@ export class OverlayBackground implements OverlayBackgroundInterface {
    * @param tabId - Used to reference the page details of a specific tab
    */
   removePageDetails(tabId: number) {
+    this.fillingFramesByTab.delete(tabId);
+
     if (this.pageDetailsForTab[tabId]) {
       this.pageDetailsForTab[tabId].clear();
       delete this.pageDetailsForTab[tabId];
@@ -1715,7 +1718,7 @@ export class OverlayBackground implements OverlayBackgroundInterface {
       return;
     }
 
-    if (this.isFieldCurrentlyFilling) {
+    if (this.checkIsFieldCurrentlyFilling(sender)) {
       BrowserApi.tabSendMessage(
         tab,
         { command, overlayElement: AutofillOverlayElement.List },
@@ -3212,20 +3215,39 @@ export class OverlayBackground implements OverlayBackgroundInterface {
     return this.isFieldCurrentlyFocused;
   }
 
-  /**
-   * Updates the property that identifies if a form field is currently being autofilled.
-   *
-   * @param message - The message received from the web page
-   */
-  private updateIsFieldCurrentlyFilling(message: OverlayBackgroundExtensionMessage) {
-    this.isFieldCurrentlyFilling = message.isFieldCurrentlyFilling ?? false;
+  private updateIsFieldCurrentlyFilling(
+    message: OverlayBackgroundExtensionMessage,
+    sender: chrome.runtime.MessageSender,
+  ) {
+    const tabId = sender.tab?.id;
+    const { frameId, documentId } = sender;
+    if (tabId == null || frameId == null) {
+      return;
+    }
+
+    const frames = this.fillingFramesByTab.get(tabId);
+    if (message.isFieldCurrentlyFilling) {
+      if (frames) {
+        frames.set(frameId, documentId);
+      } else {
+        this.fillingFramesByTab.set(tabId, new Map([[frameId, documentId]]));
+      }
+    } else if (frames?.get(frameId) === documentId) {
+      this.clearFillingFrame(tabId, frameId);
+    }
   }
 
-  /**
-   * Allows a content script to check if a form field is currently being autofilled.
-   */
-  private checkIsFieldCurrentlyFilling() {
-    return this.isFieldCurrentlyFilling;
+  private clearFillingFrame(tabId: number, frameId: number) {
+    const frames = this.fillingFramesByTab.get(tabId);
+    frames?.delete(frameId);
+    if (frames?.size === 0) {
+      this.fillingFramesByTab.delete(tabId);
+    }
+  }
+
+  private checkIsFieldCurrentlyFilling(sender: chrome.runtime.MessageSender) {
+    const tabId = sender.tab?.id;
+    return tabId != null && this.fillingFramesByTab.has(tabId);
   }
 
   /**
@@ -3496,6 +3518,7 @@ export class OverlayBackground implements OverlayBackgroundInterface {
   ) => {
     const { frameId, tabId } = details;
     const subFrames = this.subFrameOffsetsForTab[tabId];
+    // A departing document can lose its pending fill-completion message.
     if (frameId === 0) {
       this.removePageDetails(tabId);
       if (subFrames) {
@@ -3505,6 +3528,7 @@ export class OverlayBackground implements OverlayBackgroundInterface {
       return;
     }
 
+    this.clearFillingFrame(tabId, frameId);
     if (subFrames && subFrames.has(frameId)) {
       subFrames.delete(frameId);
     }
