@@ -1,5 +1,5 @@
 import { mock, MockProxy, mockReset } from "jest-mock-extended";
-import { BehaviorSubject, of, Subject } from "rxjs";
+import { BehaviorSubject, config, firstValueFrom, of, Subject } from "rxjs";
 import { map } from "rxjs/operators";
 
 import { PolicyService } from "@bitwarden/common/admin-console/abstractions/policy/policy.service.abstraction";
@@ -1132,6 +1132,196 @@ describe("OverlayBackground", () => {
       );
     });
 
+    it("still shows matching logins when the previously focused tab has closed", async () => {
+      const onUnhandledError = config.onUnhandledError;
+      config.onUnhandledError = jest.fn();
+      try {
+        overlayBackground["focusedFieldData"] = createFocusedFieldDataMock({ tabId: 15 });
+        getTabFromCurrentWindowIdSpy.mockResolvedValueOnce(tab);
+        getTabSpy.mockRejectedValueOnce(new Error("No tab with id: 15"));
+        cipherService.getAllDecryptedForUrl.mockResolvedValue([loginCipher1]);
+
+        await overlayBackground.updateOverlayCiphers();
+        await flushPromises();
+
+        expect(listPortSpy.postMessage).toHaveBeenCalledWith(
+          expect.objectContaining({
+            command: "updateAutofillInlineMenuListCiphers",
+            ciphers: [expect.objectContaining({ name: loginCipher1.name })],
+          }),
+        );
+      } finally {
+        // RxJS reports unhandled subscriber errors on a later macrotask.
+        await flushPromises();
+        config.onUnhandledError = onUnhandledError;
+      }
+    });
+
+    it("publishes matching logins on the next refresh after a failed cipher lookup", async () => {
+      jest.useFakeTimers();
+      const onUnhandledError = config.onUnhandledError;
+      config.onUnhandledError = jest.fn();
+      try {
+        overlayBackground["focusedFieldData"] = createFocusedFieldDataMock({ tabId: tab.id });
+        getTabFromCurrentWindowIdSpy.mockResolvedValueOnce(tab).mockResolvedValueOnce(tab);
+        cipherService.getAllDecryptedForUrl
+          .mockRejectedValueOnce(new Error("Cipher lookup failed"))
+          .mockResolvedValueOnce([loginCipher1]);
+
+        await overlayBackground.updateOverlayCiphers();
+        await jest.advanceTimersByTimeAsync(100);
+        await overlayBackground.updateOverlayCiphers();
+        await jest.advanceTimersByTimeAsync(100);
+
+        expect(listPortSpy.postMessage).toHaveBeenCalledWith(
+          expect.objectContaining({
+            command: "updateAutofillInlineMenuListCiphers",
+            ciphers: [expect.objectContaining({ name: loginCipher1.name })],
+          }),
+        );
+      } finally {
+        config.onUnhandledError = onUnhandledError;
+      }
+    });
+
+    it("initializes the menu with the saved login when the password field opens during a refresh", async () => {
+      overlayBackground["focusedFieldData"] = createFocusedFieldDataMock({
+        tabId: tab.id,
+        accountCreationFieldType: InlineMenuAccountCreationFieldType.Password,
+      });
+      getTabFromCurrentWindowIdSpy.mockResolvedValueOnce(tab);
+      const cipherResults = new Subject<CipherView[]>();
+      cipherService.getAllDecryptedForUrl.mockReturnValueOnce(firstValueFrom(cipherResults));
+
+      await overlayBackground.updateOverlayCiphers();
+      const port = createPortSpyMock(AutofillOverlayPort.List);
+      triggerPortOnConnectEvent(port);
+      await flushPromises();
+      cipherResults.next([loginCipher1]);
+      await flushPromises();
+
+      expect(port.postMessage).toHaveBeenCalledWith(
+        expect.objectContaining({
+          command: "initAutofillInlineMenuList",
+          ciphers: [expect.objectContaining({ name: loginCipher1.name })],
+          generatedPassword: null,
+          showInlineMenuAccountCreation: false,
+        }),
+      );
+    });
+
+    it("looks up the password form's tab when the window query selected a different tab", async () => {
+      jest.useFakeTimers();
+      const otherTab = createChromeTabMock({ id: 15, url: "https://other.example.test" });
+      getTabFromCurrentWindowIdSpy.mockResolvedValueOnce(otherTab);
+      cipherService.getAllDecryptedForUrl
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([loginCipher1]);
+      await overlayBackground.updateOverlayCiphers();
+      await jest.advanceTimersByTimeAsync(100);
+
+      overlayBackground["focusedFieldData"] = createFocusedFieldDataMock({
+        tabId: tab.id,
+        accountCreationFieldType: InlineMenuAccountCreationFieldType.Password,
+      });
+      const port = createPortSpyMock(AutofillOverlayPort.List);
+      triggerPortOnConnectEvent(port);
+      await jest.advanceTimersByTimeAsync(100);
+
+      expect(port.postMessage).toHaveBeenCalledWith(
+        expect.objectContaining({
+          command: "initAutofillInlineMenuList",
+          ciphers: [expect.objectContaining({ name: loginCipher1.name })],
+          generatedPassword: null,
+        }),
+      );
+    });
+
+    it("does not offer a generated password when a login password has no saved match", async () => {
+      overlayBackground["focusedFieldData"] = createFocusedFieldDataMock({
+        tabId: tab.id,
+        accountCreationFieldType: InlineMenuAccountCreationFieldType.Password,
+      });
+      getTabFromCurrentWindowIdSpy.mockResolvedValueOnce(tab);
+      await overlayBackground.updateOverlayCiphers();
+      await flushPromises();
+
+      const port = createPortSpyMock(AutofillOverlayPort.List);
+      triggerPortOnConnectEvent(port);
+      await flushPromises();
+
+      expect(port.postMessage).toHaveBeenCalledWith(
+        expect.objectContaining({
+          command: "initAutofillInlineMenuList",
+          ciphers: [],
+          generatedPassword: null,
+          showInlineMenuAccountCreation: false,
+        }),
+      );
+    });
+
+    it("discards an older cipher lookup that finishes after a refresh for another tab", async () => {
+      jest.useFakeTimers();
+      const nextTab = createChromeTabMock({ id: 2, url: "https://next.example" });
+      const nextPort = createPortSpyMock(AutofillOverlayPort.List);
+      nextPort.sender.tab = nextTab;
+      const oldResults = new Subject<CipherView[]>();
+      getTabFromCurrentWindowIdSpy.mockResolvedValueOnce(tab).mockResolvedValueOnce(nextTab);
+      cipherService.getAllDecryptedForUrl
+        .mockReturnValueOnce(firstValueFrom(oldResults))
+        .mockResolvedValueOnce([loginCipher2]);
+
+      await overlayBackground.updateOverlayCiphers();
+      await jest.advanceTimersByTimeAsync(100);
+      overlayBackground["focusedFieldData"] = createFocusedFieldDataMock({ tabId: nextTab.id });
+      await overlayBackground.updateOverlayCiphers();
+      triggerPortOnConnectEvent(nextPort);
+      await jest.advanceTimersByTimeAsync(100);
+      oldResults.next([loginCipher1]);
+      await jest.advanceTimersByTimeAsync(100);
+
+      expect(nextPort.postMessage).toHaveBeenCalledWith(
+        expect.objectContaining({
+          command: "initAutofillInlineMenuList",
+          ciphers: [expect.objectContaining({ name: loginCipher2.name })],
+        }),
+      );
+      expect(nextPort.postMessage).not.toHaveBeenCalledWith(
+        expect.objectContaining({
+          ciphers: expect.arrayContaining([expect.objectContaining({ name: loginCipher1.name })]),
+        }),
+      );
+    });
+
+    it("opens the locked menu if the vault locks during a cipher lookup", async () => {
+      overlayBackground["focusedFieldData"] = createFocusedFieldDataMock({ tabId: tab.id });
+      getTabFromCurrentWindowIdSpy.mockResolvedValueOnce(tab);
+      const cipherResults = new Subject<CipherView[]>();
+      cipherService.getAllDecryptedForUrl.mockReturnValueOnce(firstValueFrom(cipherResults));
+
+      await overlayBackground.updateOverlayCiphers();
+      const port = createPortSpyMock(AutofillOverlayPort.List);
+      triggerPortOnConnectEvent(port);
+      await flushPromises();
+      activeAccountStatusMock$.next(AuthenticationStatus.Locked);
+      await flushPromises();
+
+      expect(port.postMessage).toHaveBeenCalledWith(
+        expect.objectContaining({
+          command: "initAutofillInlineMenuList",
+          authStatus: AuthenticationStatus.Locked,
+          ciphers: [],
+        }),
+      );
+
+      cipherResults.next([loginCipher1]);
+      await flushPromises();
+
+      expect(port.postMessage).not.toHaveBeenCalledWith(
+        expect.objectContaining({ command: "updateAutofillInlineMenuListCiphers" }),
+      );
+    });
+
     it("queries all cipher types, sorts them by last used, and formats them for usage in the overlay", async () => {
       getTabFromCurrentWindowIdSpy.mockResolvedValueOnce(tab);
       cipherService.getAllDecryptedForUrl.mockResolvedValue([loginCipher1, cardCipher]);
@@ -1480,7 +1670,7 @@ describe("OverlayBackground", () => {
         });
       });
 
-      it("does not add the identity ciphers if the field is for a password field", async () => {
+      it("keeps identity ciphers out of a login password field", async () => {
         overlayBackground["focusedFieldData"] = createFocusedFieldDataMock({
           tabId: tab.id,
           accountCreationFieldType: "password",
@@ -1494,7 +1684,7 @@ describe("OverlayBackground", () => {
 
         expect(listPortSpy.postMessage).toHaveBeenCalledWith({
           command: "updateAutofillInlineMenuListCiphers",
-          showInlineMenuAccountCreation: true,
+          showInlineMenuAccountCreation: false,
           showPasskeysLabels: false,
           focusedFieldHasValue: false,
           ciphers: [],
@@ -2344,7 +2534,7 @@ describe("OverlayBackground", () => {
       it("triggers an update of the identity ciphers present on a login field", async () => {
         await initOverlayElementPorts();
         activeAccountStatusMock$.next(AuthenticationStatus.Unlocked);
-        const tab = createChromeTabMock({ id: 2 });
+        const tab = listPortSpy.sender.tab;
         overlayBackground["focusedFieldData"] = createFocusedFieldDataMock();
         overlayBackground["isInlineMenuButtonVisible"] = true;
         const sender = mock<chrome.runtime.MessageSender>({ tab, frameId: 100 });
@@ -2420,14 +2610,14 @@ describe("OverlayBackground", () => {
           );
         });
 
-        it("displays the password generator when the focused field is for login and the field has an account creation type of password", async () => {
+        it("keeps a login password field out of the generator when focus changes", async () => {
           focusedFieldData.inlineMenuFillType = CipherType.Login;
           focusedFieldData.accountCreationFieldType = InlineMenuAccountCreationFieldType.Password;
 
           sendMockExtensionMessage({ command: "updateFocusedFieldData", focusedFieldData }, sender);
           await flushPromises();
 
-          expect(listPortSpy.postMessage).toHaveBeenCalledWith(
+          expect(listPortSpy.postMessage).not.toHaveBeenCalledWith(
             expect.objectContaining({
               command: "updateAutofillInlineMenuGeneratedPassword",
             }),
@@ -3178,20 +3368,28 @@ describe("OverlayBackground", () => {
         expect(updateInlineMenuCiphersSpy).toHaveBeenCalled();
       });
 
-      it("focuses the most recently focused field if the retained command is a retry", async () => {
+      it("preserves the unlock retry when another refresh supersedes it on the same tab", async () => {
+        jest.useFakeTimers();
         activeAccountStatusMock$.next(AuthenticationStatus.Unlocked);
-        getTabFromCurrentWindowIdSpy.mockResolvedValueOnce(createChromeTabMock({ id: 1 }));
+        const tab = createChromeTabMock({ id: 1 });
+        const firstLookup = new Subject<CipherView[]>();
+        getTabFromCurrentWindowIdSpy.mockResolvedValueOnce(tab).mockResolvedValueOnce(tab);
+        cipherService.getAllDecryptedForUrl.mockReturnValueOnce(firstValueFrom(firstLookup));
         intraprocessMessageSender.send(RETRY_WHEN_UNLOCK_COMPLETED, {
           data: {
             commandToRetry: {
               message: { command: "openAutofillInlineMenu" },
-              [RETRY_SENDER]: { tab: createChromeTabMock({ id: 1 }) },
+              [RETRY_SENDER]: { tab },
             },
           } as LockedVaultPendingNotificationsData,
         });
-        await flushPromises();
+        await jest.advanceTimersByTimeAsync(0);
+        await overlayBackground.updateOverlayCiphers(false);
+        await jest.advanceTimersByTimeAsync(100);
+        firstLookup.next([]);
+        await jest.advanceTimersByTimeAsync(0);
 
-        expect(tabsSendMessageSpy).toHaveBeenCalledWith(expect.any(Object), {
+        expect(tabsSendMessageSpy).toHaveBeenCalledWith(tab, {
           command: "focusMostRecentlyFocusedField",
         });
       });
@@ -3222,7 +3420,6 @@ describe("OverlayBackground", () => {
         // list are stale either way.
         activeAccountStatusMock$.next(AuthenticationStatus.Unlocked);
         getTabFromCurrentWindowIdSpy.mockResolvedValueOnce(createChromeTabMock({ id: 1 }));
-        const updateInlineMenuCiphersSpy = jest.spyOn(overlayBackground, "updateOverlayCiphers");
         const data = crossContextBoundary({
           commandToRetry: {
             message: { command: "openAutofillInlineMenu" },
@@ -3234,7 +3431,7 @@ describe("OverlayBackground", () => {
         intraprocessMessageSender.send(RETRY_WHEN_UNLOCK_COMPLETED, { data });
         await flushPromises();
 
-        expect(updateInlineMenuCiphersSpy).toHaveBeenCalledWith(true, false);
+        expect(cipherService.getAllDecryptedForUrl).toHaveBeenCalled();
       });
 
       it("security: ignores a retry that arrived from another context", async () => {

@@ -31,11 +31,6 @@ type SubFrameOffsetsByFrame = Map<FrameId, SubFrameOffsetData>;
 
 export type SubFrameOffsetsForTab = Record<TabId, SubFrameOffsetsByFrame>;
 
-export type UpdateOverlayCiphersParams = {
-  updateAllCipherTypes: boolean;
-  refocusField: boolean;
-};
-
 export type FocusedFieldData = {
   focusedFieldStyles: Partial<CSSStyleDeclaration>;
   focusedFieldRects: Partial<DOMRect>;

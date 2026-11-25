@@ -1,9 +1,15 @@
 import {
   BehaviorSubject,
+  catchError,
+  combineLatest,
   concatMap,
   debounceTime,
+  distinctUntilChanged,
+  EMPTY,
   filter,
+  finalize,
   firstValueFrom,
+  from,
   map,
   merge,
   Observable,
@@ -49,7 +55,6 @@ import {
 } from "@bitwarden/common/platform/messaging";
 import { Utils } from "@bitwarden/common/platform/misc/utils";
 import { ThemeStateService } from "@bitwarden/common/platform/theming/theme-state.service";
-import { UserId } from "@bitwarden/common/types/guid";
 import { CipherService } from "@bitwarden/common/vault/abstractions/cipher.service";
 import { TotpService } from "@bitwarden/common/vault/abstractions/totp.service";
 import { VaultSettingsService } from "@bitwarden/common/vault/abstractions/vault-settings/vault-settings.service";
@@ -130,7 +135,6 @@ import {
   SubFrameOffsetsForTab,
   ToggleInlineMenuHiddenMessage,
   UpdateInlineMenuVisibilityMessage,
-  UpdateOverlayCiphersParams,
   PasswordGenerateRequestSource,
 } from "./abstractions/overlay.background";
 
@@ -146,7 +150,10 @@ export class OverlayBackground implements OverlayBackgroundInterface {
   private readonly openUnlockPopout = openUnlockPopout;
   private readonly openViewVaultItemPopout = openViewVaultItemPopout;
   private readonly openAddEditVaultItemPopout = openAddEditVaultItemPopout;
-  private readonly updateOverlayCiphers$ = new Subject<UpdateOverlayCiphersParams>();
+  private readonly updateOverlayCiphers$ = new Subject<{ id: number; tab?: chrome.tabs.Tab }>();
+  private readonly overlayCiphersPending$ = new BehaviorSubject(false);
+  private overlayCipherUpdateId = 0;
+  private refocusInlineMenuTabId: number | undefined;
   private readonly storeInlineMenuFido2Credentials$ = new ReplaySubject<number>(1);
   private readonly startInlineMenuDelayedClose$ = new Subject<void>();
   private readonly cancelInlineMenuDelayedClose$ = new Subject<boolean>();
@@ -170,6 +177,7 @@ export class OverlayBackground implements OverlayBackgroundInterface {
   private inlineMenuListPort: chrome.runtime.Port | null = null;
   private inlineMenuListMessageConnectorPort: chrome.runtime.Port | null = null;
   private inlineMenuCiphers: Map<string, CipherView> = new Map();
+  private inlineMenuCipherTab?: chrome.tabs.Tab;
   private inlineMenuFido2Credentials: Set<string> = new Set();
   private inlineMenuPageTranslations: Record<string, string> | null = null;
   private inlineMenuPosition: InlineMenuPosition = {};
@@ -346,11 +354,38 @@ export class OverlayBackground implements OverlayBackgroundInterface {
    * Initializes event observables that handle events which affect the overlay's behavior.
    */
   private initOverlayEventObservables() {
+    combineLatest([
+      this.accountService.activeAccount$.pipe(getOptionalUserId, distinctUntilChanged()),
+      this.authService.activeAccountStatus$.pipe(distinctUntilChanged()),
+    ])
+      .pipe(skip(1))
+      .subscribe(() => {
+        // A lookup for the previous account can wait indefinitely once its vault locks.
+        this.overlayCipherUpdateId++;
+        this.inlineMenuCiphers.clear();
+        this.inlineMenuCipherTab = undefined;
+        this.cardAndIdentityCiphers = null;
+        this.currentInlineMenuCiphersCount = 0;
+        this.refocusInlineMenuTabId = undefined;
+        this.overlayCiphersPending$.next(false);
+      });
+
     this.updateOverlayCiphers$
       .pipe(
         throttleTime(100, undefined, { leading: true, trailing: true }),
-        switchMap((updateOverlayCiphersParams) =>
-          this.handleOverlayCiphersUpdate(updateOverlayCiphersParams),
+        switchMap(({ id, tab }) =>
+          from(this.handleOverlayCiphersUpdate(id, tab)).pipe(
+            catchError((error: unknown) => {
+              this.logService.error(error);
+              return EMPTY;
+            }),
+            finalize(() => {
+              if (id === this.overlayCipherUpdateId) {
+                this.refocusInlineMenuTabId = undefined;
+                this.overlayCiphersPending$.next(false);
+              }
+            }),
+          ),
         ),
       )
       .subscribe();
@@ -478,13 +513,25 @@ export class OverlayBackground implements OverlayBackgroundInterface {
    * list of ciphers if the extension is not unlocked.
    *
    * @param updateAllCipherTypes - Identifies credit card and identity cipher types should also be updated
-   * @param refocusField - Identifies whether the most recently focused field should be refocused
+   * @param refocusTabId - Tab to refocus after an unlock retry
+   * @param tab - Browser-supplied tab for the inline menu being opened
    */
-  async updateOverlayCiphers(updateAllCipherTypes = true, refocusField = false) {
+  async updateOverlayCiphers(
+    updateAllCipherTypes = true,
+    refocusTabId?: number,
+    tab?: chrome.tabs.Tab,
+  ) {
     const authStatus = await firstValueFrom(this.authService.activeAccountStatus$);
     if (authStatus === AuthenticationStatus.Unlocked) {
       this.inlineMenuCiphers = new Map();
-      this.updateOverlayCiphers$.next({ updateAllCipherTypes, refocusField });
+      this.inlineMenuCipherTab = undefined;
+      if (updateAllCipherTypes) {
+        this.cardAndIdentityCiphers = null;
+      }
+      this.refocusInlineMenuTabId = refocusTabId ?? this.refocusInlineMenuTabId;
+      const id = ++this.overlayCipherUpdateId;
+      this.overlayCiphersPending$.next(true);
+      this.updateOverlayCiphers$.next({ id, tab });
     }
   }
 
@@ -492,31 +539,31 @@ export class OverlayBackground implements OverlayBackgroundInterface {
    * Handles a throttled update of the inline menu ciphers, acting on the emission of a value from
    * an observable. Will update on the first and last emissions within a 100ms time frame.
    *
-   * @param updateAllCipherTypes - Identifies credit card and identity cipher types should also be updated
-   * @param refocusField - Identifies whether the most recently focused field should be refocused
+   * @param id - The revision assigned when the refresh was requested
+   * @param tab - Browser-supplied tab, when the lookup is for a specific inline menu
    */
-  async handleOverlayCiphersUpdate({
-    updateAllCipherTypes,
-    refocusField,
-  }: UpdateOverlayCiphersParams) {
-    const currentTab = await BrowserApi.getTabFromCurrentWindowId();
+  private async handleOverlayCiphersUpdate(id: number, tab?: chrome.tabs.Tab) {
+    const [currentTab, userId] = await Promise.all([
+      tab ?? BrowserApi.getTabFromCurrentWindowId(),
+      firstValueFrom(this.accountService.activeAccount$.pipe(getOptionalUserId)),
+    ]);
+    if (id !== this.overlayCipherUpdateId) {
+      return;
+    }
 
-    if (
-      this.focusedFieldData &&
-      this.focusedFieldData.tabId !== null &&
-      this.focusedFieldData.tabId !== undefined &&
-      currentTab?.id !== this.focusedFieldData.tabId
-    ) {
-      const focusedFieldTab = await BrowserApi.getTab(this.focusedFieldData.tabId);
+    const focusedFieldTabId = this.focusedFieldData?.tabId;
+    if (focusedFieldTabId != null && currentTab?.id !== focusedFieldTabId) {
+      // MV3 rejects this lookup if the previous tab closed before the refresh ran.
+      const focusedFieldTab = await BrowserApi.getTab(focusedFieldTabId)?.catch((): null => null);
+      if (id !== this.overlayCipherUpdateId) {
+        return;
+      }
       if (focusedFieldTab) {
         this.closeInlineMenu({ tab: focusedFieldTab }, { forceCloseInlineMenu: true });
       }
     }
 
-    if (!currentTab || !currentTab.url?.startsWith("http")) {
-      if (updateAllCipherTypes) {
-        this.cardAndIdentityCiphers = null;
-      }
+    if (!userId || !currentTab?.url?.startsWith("http")) {
       return;
     }
 
@@ -534,14 +581,41 @@ export class OverlayBackground implements OverlayBackgroundInterface {
       this.storeInlineMenuFido2Credentials$.next(tabId);
     }
 
-    const ciphersViews = await this.getCipherViews(currentTab, updateAllCipherTypes);
-    for (let cipherIndex = 0; cipherIndex < ciphersViews.length; cipherIndex++) {
-      this.inlineMenuCiphers.set(`inline-menu-cipher-${cipherIndex}`, ciphersViews[cipherIndex]);
+    const cachedCiphers = this.cardAndIdentityCiphers;
+    const cipherViews = (
+      await (cachedCiphers
+        ? this.cipherService.getAllDecryptedForUrl(currentTab.url, userId)
+        : this.cipherService.getAllDecryptedForUrl(currentTab.url, userId, [
+            CipherType.Card,
+            CipherType.Identity,
+            CipherType.SshKey,
+          ]))
+    ).sort((a, b) => this.cipherService.sortCiphersByLastUsedThenName(a, b));
+    // switchMap unsubscribes from superseded promises, but their work can still finish.
+    if (id !== this.overlayCipherUpdateId) {
+      return;
     }
 
-    await this.updateInlineMenuListCiphers(currentTab);
+    if (!cachedCiphers) {
+      const ciphers = cipherViews.filter((cipher) =>
+        nonLoginInlineCipherType.includes(cipher.type),
+      );
+      this.cardAndIdentityCiphers = ciphers.length ? new Set(ciphers) : null;
+    }
+    const inlineMenuCiphers = cachedCiphers ? cipherViews.concat(...cachedCiphers) : cipherViews;
+    this.inlineMenuCiphers = new Map(
+      inlineMenuCiphers.map((cipher, index) => [`inline-menu-cipher-${index}`, cipher]),
+    );
+    this.inlineMenuCipherTab = currentTab;
+    this.overlayCiphersPending$.next(false);
 
-    if (refocusField) {
+    await this.updateInlineMenuListCiphers(currentTab, id);
+
+    if (
+      tabId != null &&
+      tabId === this.refocusInlineMenuTabId &&
+      id === this.overlayCipherUpdateId
+    ) {
       await BrowserApi.tabSendMessage(currentTab, { command: "focusMostRecentlyFocusedField" });
     }
   }
@@ -551,96 +625,33 @@ export class OverlayBackground implements OverlayBackgroundInterface {
    *
    * @param tab - The current tab
    */
-  private async updateInlineMenuListCiphers(tab: chrome.tabs.Tab) {
+  private async updateInlineMenuListCiphers(tab: chrome.tabs.Tab, id = this.overlayCipherUpdateId) {
+    const port = this.inlineMenuListPort;
     const ciphers = await this.getInlineMenuCipherData();
-    this.postMessageToPort(this.inlineMenuListPort, {
+    const focusedFieldHasValue = await this.checkFocusedFieldHasValue(tab);
+    if (
+      id !== this.overlayCipherUpdateId ||
+      port !== this.inlineMenuListPort ||
+      port?.sender?.tab?.id !== tab.id
+    ) {
+      return;
+    }
+    this.postMessageToPort(port, {
       command: "updateAutofillInlineMenuListCiphers",
       ciphers,
       showInlineMenuAccountCreation: this.shouldShowInlineMenuAccountCreation(),
       showPasskeysLabels: this.showPasskeysLabelsWithinInlineMenu,
-      focusedFieldHasValue: await this.checkFocusedFieldHasValue(tab),
+      focusedFieldHasValue,
     });
-  }
-
-  /**
-   * Gets the decrypted ciphers within a user's vault based on the current tab's URL.
-   *
-   * @param currentTab - The current tab
-   * @param updateAllCipherTypes - Identifies credit card and identity cipher types should also be updated
-   */
-  private async getCipherViews(
-    currentTab: chrome.tabs.Tab,
-    updateAllCipherTypes: boolean,
-  ): Promise<CipherView[]> {
-    const activeUserId = await firstValueFrom(
-      this.accountService.activeAccount$.pipe(getOptionalUserId),
-    );
-    if (!activeUserId) {
-      return [];
-    }
-
-    if (updateAllCipherTypes || !this.cardAndIdentityCiphers) {
-      return this.getAllCipherTypeViews(currentTab, activeUserId);
-    }
-
-    const cipherViews = (
-      await this.cipherService.getAllDecryptedForUrl(currentTab.url || "", activeUserId)
-    ).sort((a, b) => this.cipherService.sortCiphersByLastUsedThenName(a, b));
-
-    return this.cardAndIdentityCiphers
-      ? cipherViews.concat(...this.cardAndIdentityCiphers)
-      : cipherViews;
-  }
-
-  /**
-   * Queries all cipher types from the user's vault returns them sorted by last used.
-   *
-   * @param currentTab - The current tab
-   * @param userId - The active user id
-   */
-  private async getAllCipherTypeViews(
-    currentTab: chrome.tabs.Tab,
-    userId: UserId,
-  ): Promise<CipherView[]> {
-    if (!this.cardAndIdentityCiphers) {
-      this.cardAndIdentityCiphers = new Set([]);
-    }
-
-    this.cardAndIdentityCiphers.clear();
-    const cipherViews = (
-      await this.cipherService.getAllDecryptedForUrl(currentTab.url || "", userId, [
-        CipherType.Card,
-        CipherType.Identity,
-        CipherType.SshKey,
-      ])
-    ).sort((a, b) => this.cipherService.sortCiphersByLastUsedThenName(a, b));
-
-    if (!this.cardAndIdentityCiphers) {
-      return cipherViews;
-    }
-
-    for (let cipherIndex = 0; cipherIndex < cipherViews.length; cipherIndex++) {
-      const cipherView = cipherViews[cipherIndex];
-      if (
-        !this.cardAndIdentityCiphers.has(cipherView) &&
-        nonLoginInlineCipherType.includes(cipherView.type)
-      ) {
-        this.cardAndIdentityCiphers.add(cipherView);
-      }
-    }
-
-    if (!this.cardAndIdentityCiphers?.size) {
-      this.cardAndIdentityCiphers = null;
-    }
-
-    return cipherViews;
   }
 
   /**
    * Strips out unnecessary data from the ciphers and returns an array of
    * objects that contain the cipher data needed for the inline menu list.
    */
-  private async getInlineMenuCipherData(): Promise<InlineMenuCipherData[]> {
+  private async getInlineMenuCipherData(
+    showInlineMenuAccountCreation = this.shouldShowInlineMenuAccountCreation(),
+  ): Promise<InlineMenuCipherData[]> {
     const [showFavicons, env] = await Promise.all([
       firstValueFrom(this.domainSettingsService.showFavicons$),
       firstValueFrom(this.environmentService.environment$),
@@ -650,7 +661,7 @@ export class OverlayBackground implements OverlayBackgroundInterface {
     let inlineMenuCipherData: InlineMenuCipherData[];
     this.showPasskeysLabelsWithinInlineMenu = false;
 
-    if (this.shouldShowInlineMenuAccountCreation()) {
+    if (showInlineMenuAccountCreation) {
       inlineMenuCipherData = await this.buildInlineMenuAccountCreationCiphers(
         inlineMenuCiphersArray,
         true,
@@ -1019,15 +1030,17 @@ export class OverlayBackground implements OverlayBackgroundInterface {
       return true;
     }
 
-    if (!this.focusedFieldMatchesFillType(CipherType.Login)) {
+    if (
+      !this.focusedFieldMatchesFillType(CipherType.Login) ||
+      this.focusedFieldMatchesAccountCreationType(InlineMenuAccountCreationFieldType.Password) ||
+      this.overlayCiphersPending$.value
+    ) {
       return false;
     }
 
-    if (this.cardAndIdentityCiphers) {
-      return this.inlineMenuCiphers.size === this.cardAndIdentityCiphers.size;
-    }
-
-    return this.inlineMenuCiphers.size === 0;
+    return Array.from(this.inlineMenuCiphers.values()).every((cipher) =>
+      nonLoginInlineCipherType.includes(cipher.type),
+    );
   }
 
   /**
@@ -2208,14 +2221,6 @@ export class OverlayBackground implements OverlayBackgroundInterface {
       return;
     }
 
-    if (
-      this.focusedFieldMatchesFillType(CipherType.Login) &&
-      this.focusedFieldMatchesAccountCreationType(InlineMenuAccountCreationFieldType.Password)
-    ) {
-      await this.updateGeneratedPassword();
-      return;
-    }
-
     if (sender.tab) {
       await this.updateInlineMenuListCiphers(sender.tab);
     }
@@ -2663,11 +2668,8 @@ export class OverlayBackground implements OverlayBackgroundInterface {
    * Updates the authentication status for the user and opens the inline menu if
    * a followup command is present in the retained command.
    *
-   * Unlike the other consumers this one still refreshes on a retry it cannot act on, because the
-   * auth status and cipher list are stale either way. Only the inline menu is gated: it resolves
-   * its tab from {@link BrowserApi.getTabFromCurrentWindowId}, so without a retained
-   * {@link RETRY_SENDER} to focus first it would refocus a field on whichever tab happens to be
-   * active rather than the one the retry named.
+   * Even if the retry has no retained sender, refresh the stale auth status and cipher list.
+   * Refocus only when the retry names the same tab as the refresh.
    *
    * @param data - The command the background retained when it opened the unlock popout
    * @see {@link RETRY_WHEN_UNLOCK_COMPLETED} for why this must not be read off `chrome.runtime`.
@@ -2675,10 +2677,12 @@ export class OverlayBackground implements OverlayBackgroundInterface {
   private async unlockCompleted(data: LockedVaultPendingNotificationsData) {
     await this.updateInlineMenuButtonAuthStatus();
 
-    const retryNamesATab = data?.commandToRetry?.[RETRY_SENDER]?.tab != null;
-    const openInlineMenu =
-      retryNamesATab && data.commandToRetry.message?.command === "openAutofillInlineMenu";
-    await this.updateOverlayCiphers(true, openInlineMenu);
+    const retry = data?.commandToRetry;
+    const refocusTabId =
+      retry?.message?.command === "openAutofillInlineMenu"
+        ? retry[RETRY_SENDER]?.tab?.id
+        : undefined;
+    await this.updateOverlayCiphers(true, refocusTabId);
   }
 
   /**
@@ -3528,23 +3532,14 @@ export class OverlayBackground implements OverlayBackgroundInterface {
     if (!port.sender || !this.senderHasValidTab(port.sender)) {
       return;
     }
-    if (!this.portKeyForTab[port.sender.tab.id]) {
-      this.portKeyForTab[port.sender.tab.id] = generateRandomChars(12);
-    }
-
+    const { tab } = port.sender;
+    const portKey = (this.portKeyForTab[tab.id] ??= generateRandomChars(12));
     port.onDisconnect.addListener(this.handlePortOnDisconnect);
-
-    const authStatus = await this.getAuthStatus();
-    const showInlineMenuAccountCreation = this.shouldShowInlineMenuAccountCreation();
-    const showInlineMenuPasswordGenerator = await this.shouldInitInlineMenuPasswordGenerator(
-      authStatus,
-      isInlineMenuListPort,
-      showInlineMenuAccountCreation,
-    );
-
-    const showSaveLoginMenu =
-      (await this.checkFocusedFieldHasValue(port.sender.tab)) &&
-      (await this.shouldShowSaveLoginInlineMenuList(port.sender.tab));
+    const isCurrentPort = () =>
+      portKey === this.portKeyForTab[tab.id] &&
+      (isInlineMenuListPort
+        ? this.inlineMenuListPort === port && (this.focusedFieldData?.tabId ?? tab.id) === tab.id
+        : this.inlineMenuButtonPort === port);
 
     const iframeUrl = BrowserApi.getRuntimeURL(
       `overlay/menu-${isInlineMenuListPort ? "list" : "button"}.html`,
@@ -3553,38 +3548,90 @@ export class OverlayBackground implements OverlayBackgroundInterface {
       `overlay/menu-${isInlineMenuListPort ? "list" : "button"}.css`,
     );
     const extensionOrigin = iframeUrl ? new URL(iframeUrl).origin : null;
+    const [showAnimations, theme, useLitComponents] = await Promise.all([
+      firstValueFrom(this.autofillService.enableInlineMenuAnimation$),
+      firstValueFrom(this.themeStateService.selectedTheme$),
+      isInlineMenuListPort ? firstValueFrom(this.useLitInlineMenuComponents$) : undefined,
+    ]);
 
-    this.postMessageToPort(port, {
-      command: `initAutofillInlineMenu${isInlineMenuListPort ? "List" : "Button"}`,
-      iframeUrl,
-      pageTitle: chrome.i18n.getMessage(
-        isInlineMenuListPort ? "bitwardenVault" : "bitwardenOverlayButton",
-      ),
-      styleSheetUrl,
-      showAnimations: await firstValueFrom(this.autofillService.enableInlineMenuAnimation$),
-      theme: await firstValueFrom(this.themeStateService.selectedTheme$),
-      translations: this.getInlineMenuTranslations(),
-      ciphers: isInlineMenuListPort ? await this.getInlineMenuCipherData() : null,
-      portKey: this.portKeyForTab[port.sender.tab.id],
-      portName: isInlineMenuListPort
-        ? AutofillOverlayPort.ListMessageConnector
-        : AutofillOverlayPort.ButtonMessageConnector,
-      inlineMenuFillType: this.focusedFieldData?.inlineMenuFillType,
-      showPasskeysLabels: this.showPasskeysLabelsWithinInlineMenu,
-      generatedPassword: showInlineMenuPasswordGenerator ? this.credential$.value : null,
-      showSaveLoginMenu,
-      showInlineMenuAccountCreation,
-      authStatus,
-      extensionOrigin,
-      useLitComponents: isInlineMenuListPort
-        ? await firstValueFrom(this.useLitInlineMenuComponents$)
-        : undefined,
-    });
-    if (port.sender) {
+    let requestedTabRefresh = false;
+    while (isCurrentPort()) {
+      if (isInlineMenuListPort && this.overlayCiphersPending$.value) {
+        // An empty cache during refresh does not mean the field has no saved login.
+        await firstValueFrom(this.overlayCiphersPending$.pipe(filter((pending) => !pending)));
+      }
+      if (!isCurrentPort()) {
+        return;
+      }
+
+      const updateId = this.overlayCipherUpdateId;
+      const authStatus = await this.getAuthStatus();
+      const lookupMatchesTab =
+        this.inlineMenuCipherTab?.id === tab.id && this.inlineMenuCipherTab?.url === tab.url;
+      if (
+        isInlineMenuListPort &&
+        authStatus === AuthenticationStatus.Unlocked &&
+        !requestedTabRefresh &&
+        !lookupMatchesTab &&
+        tab.url?.startsWith("http") &&
+        this.focusedFieldMatchesFillType(CipherType.Login) &&
+        isCurrentPort()
+      ) {
+        // Vivaldi's current-window query can disagree with the tab that opened the list.
+        requestedTabRefresh = true;
+        await this.updateOverlayCiphers(false, undefined, tab);
+        continue;
+      }
+      const showInlineMenuAccountCreation = this.shouldShowInlineMenuAccountCreation();
+      const showInlineMenuPasswordGenerator = await this.shouldInitInlineMenuPasswordGenerator(
+        authStatus,
+        isInlineMenuListPort,
+      );
+      const showSaveLoginMenu =
+        (await this.checkFocusedFieldHasValue(tab)) &&
+        (await this.shouldShowSaveLoginInlineMenuList(tab));
+      const ciphers = !isInlineMenuListPort
+        ? null
+        : this.inlineMenuCipherTab && !lookupMatchesTab
+          ? []
+          : await this.getInlineMenuCipherData(showInlineMenuAccountCreation);
+
+      if (!isCurrentPort()) {
+        return;
+      }
+      if (isInlineMenuListPort && updateId !== this.overlayCipherUpdateId) {
+        continue;
+      }
+
+      this.postMessageToPort(port, {
+        command: `initAutofillInlineMenu${isInlineMenuListPort ? "List" : "Button"}`,
+        iframeUrl,
+        pageTitle: chrome.i18n.getMessage(
+          isInlineMenuListPort ? "bitwardenVault" : "bitwardenOverlayButton",
+        ),
+        styleSheetUrl,
+        showAnimations,
+        theme,
+        translations: this.getInlineMenuTranslations(),
+        ciphers,
+        portKey,
+        portName: isInlineMenuListPort
+          ? AutofillOverlayPort.ListMessageConnector
+          : AutofillOverlayPort.ButtonMessageConnector,
+        inlineMenuFillType: this.focusedFieldData?.inlineMenuFillType,
+        showPasskeysLabels: this.showPasskeysLabelsWithinInlineMenu,
+        generatedPassword: showInlineMenuPasswordGenerator ? this.credential$.value : null,
+        showSaveLoginMenu,
+        showInlineMenuAccountCreation,
+        authStatus,
+        extensionOrigin,
+        useLitComponents,
+      });
       this.updateInlineMenuPosition(
         port.sender,
         isInlineMenuListPort ? AutofillOverlayElement.List : AutofillOverlayElement.Button,
       ).catch((error) => this.logService.error(error));
+      return;
     }
   };
 
@@ -3657,22 +3704,16 @@ export class OverlayBackground implements OverlayBackgroundInterface {
    *
    * @param authStatus - The current authentication status
    * @param isInlineMenuListPort - Identifies if the port is for the inline menu list
-   * @param showInlineMenuAccountCreation - Identifies if the inline menu account creation should be shown
    */
   private async shouldInitInlineMenuPasswordGenerator(
     authStatus: AuthenticationStatus,
     isInlineMenuListPort: boolean,
-    showInlineMenuAccountCreation: boolean,
   ) {
     if (!isInlineMenuListPort || authStatus !== AuthenticationStatus.Unlocked) {
       return false;
     }
 
-    const focusFieldShouldShowPasswordGenerator =
-      this.focusedFieldMatchesFillType(InlineMenuFillTypes.PasswordGeneration) ||
-      (showInlineMenuAccountCreation &&
-        this.focusedFieldMatchesAccountCreationType(InlineMenuAccountCreationFieldType.Password));
-    if (!focusFieldShouldShowPasswordGenerator) {
+    if (!this.focusedFieldMatchesFillType(InlineMenuFillTypes.PasswordGeneration)) {
       return false;
     }
 
