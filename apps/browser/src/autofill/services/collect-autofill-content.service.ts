@@ -972,18 +972,30 @@ export class CollectAutofillContentService implements CollectAutofillContentServ
   }
 
   /**
-   * Identifies the autocomplete attribute associated with an element and returns
-   * the value of the attribute if it is not set to "off".
+   * Returns the autocomplete value used by field qualification and filling.
    * @param {ElementWithOpId<FormFieldElement>} element
    * @returns {string | null}
    * @private
    */
   private getAutoCompleteAttribute(element: ElementWithOpId<FormFieldElement>): string | null {
-    return (
+    const value =
       this.getPropertyOrAttribute(element, AUTOFILL_ATTRIBUTES.AUTOCOMPLETE) ||
       this.getPropertyOrAttribute(element, AUTOFILL_ATTRIBUTES.X_AUTOCOMPLETE_TYPE) ||
-      this.getPropertyOrAttribute(element, AUTOFILL_ATTRIBUTES.AUTOCOMPLETE_TYPE)
-    );
+      this.getPropertyOrAttribute(element, AUTOFILL_ATTRIBUTES.AUTOCOMPLETE_TYPE);
+
+    if (
+      elementIsInputElement(element) &&
+      (element.type === "password" || element.type === "text") &&
+      /^(?:digite\s+(?:sua\s+)?)?senha\s+atual$/i.test(element.placeholder.trim())
+    ) {
+      // The visible prompt explicitly asks for an existing password.
+      const passwordToken = /(^|\s)(?:new|current)-password(?=\s|$)/i;
+      return value && passwordToken.test(value)
+        ? value.replace(passwordToken, `$1${AutoFillConstants.AutocompleteCurrentPassword}`)
+        : AutoFillConstants.AutocompleteCurrentPassword;
+    }
+
+    return value;
   }
 
   /**
@@ -1927,13 +1939,19 @@ export class CollectAutofillContentService implements CollectAutofillContentServ
       id: () => updateAttribute("htmlID"),
       maxlength: () => (dataTarget.maxLength = this.getAutofillFieldMaxLength(element)),
       name: () => updateAttribute("htmlName"),
-      placeholder: () => updateAttribute(AUTOFILL_ATTRIBUTES.PLACEHOLDER),
+      placeholder: () => {
+        updateAttribute(AUTOFILL_ATTRIBUTES.PLACEHOLDER);
+        dataTarget.autoCompleteType = this.getAutoCompleteAttribute(element);
+      },
       readonly: () =>
         (dataTarget.readonly = this.getAttributeBoolean(element, AUTOFILL_ATTRIBUTES.READONLY)),
       rel: () => updateAttribute(AUTOFILL_ATTRIBUTES.REL),
       tabindex: () => updateAttribute(AUTOFILL_ATTRIBUTES.TABINDEX),
       title: () => updateAttribute(AUTOFILL_ATTRIBUTES.TITLE),
-      type: () => (dataTarget.type = this.getAttributeLowerCase(element, AUTOFILL_ATTRIBUTES.TYPE)),
+      type: () => {
+        dataTarget.type = this.getAttributeLowerCase(element, AUTOFILL_ATTRIBUTES.TYPE);
+        dataTarget.autoCompleteType = this.getAutoCompleteAttribute(element);
+      },
     };
 
     if (!updateActions[attributeName]) {

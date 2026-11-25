@@ -1036,7 +1036,8 @@ export class InlineMenuFieldQualificationService implements InlineMenuFieldQuali
   isCurrentPasswordField = (field: AutofillField): boolean => {
     if (
       this.fieldContainsAutocompleteValues(field, this.newPasswordAutoCompleteValue) ||
-      fieldContainsKeyword(field, AutoFillConstants.AccountCreationFieldKeywords)
+      (!this.hasCurrentPasswordAutocomplete(field) &&
+        fieldContainsKeyword(field, AutoFillConstants.AccountCreationFieldKeywords))
     ) {
       return false;
     }

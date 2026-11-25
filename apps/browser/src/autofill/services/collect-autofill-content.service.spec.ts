@@ -114,6 +114,29 @@ describe("CollectAutofillContentService", () => {
         });
     });
 
+    it.each(["new-password", "off"])(
+      "recognizes a current password prompt with autocomplete=%s",
+      async (autocomplete) => {
+        document.body.innerHTML = `
+        <form>
+          <input type="password" id="password" autocomplete="${autocomplete}"
+            placeholder="Digite sua senha atual" />
+        </form>
+        <form>
+          <input type="password" id="registration" autocomplete="new-password"
+            placeholder="Digite sua nova senha" />
+        </form>
+      `;
+
+        const details = await collectAutofillContentService.getPageDetails();
+
+        expect(details.fields).toEqual([
+          expect.objectContaining({ htmlID: "password", autoCompleteType: "current-password" }),
+          expect.objectContaining({ htmlID: "registration", autoCompleteType: "new-password" }),
+        ]);
+      },
+    );
+
     it("returns an object with empty forms and fields if no fields were found on a previous iteration", async () => {
       collectAutofillContentService["domRecentlyMutated"] = false;
       collectAutofillContentService["noFieldsFound"] = true;
