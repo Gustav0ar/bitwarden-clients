@@ -231,6 +231,109 @@ describe("DomElementVisibilityService", () => {
       expect(isPasswordElementHidden).toEqual(true);
     });
 
+    it("returns false for an empty opacity: 0 floating-label input with a visible overlapping label", () => {
+      document.body.innerHTML = `
+        <div class="v-field">
+          <label class="v-field-label--floating" aria-hidden="true" for="input-23">Password</label>
+          <label class="v-field-label" for="input-23" style="opacity: 0.6;">Password</label>
+          <input type="password" id="input-23" style="opacity: 0;" />
+        </div>
+      `;
+      const passwordInput = document.getElementById("input-23") as HTMLInputElement;
+      const visibleLabel = document.querySelector("label.v-field-label") as HTMLLabelElement;
+      jest
+        .spyOn(passwordInput, "getBoundingClientRect")
+        .mockReturnValue(
+          createBoundingClientRectMock({
+            left: 100,
+            top: 200,
+            right: 400,
+            bottom: 248,
+            width: 300,
+            height: 48,
+          }),
+        );
+      jest
+        .spyOn(visibleLabel, "getBoundingClientRect")
+        .mockReturnValue(
+          createBoundingClientRectMock({
+            left: 116,
+            top: 212,
+            right: 188,
+            bottom: 236,
+            width: 72,
+            height: 24,
+          }),
+        );
+
+      expect(domElementVisibilityService.isElementHiddenByCss(passwordInput)).toEqual(false);
+
+      // Once an input has a value, opacity: 0 is no longer a floating-label placeholder state.
+      passwordInput.value = "secret";
+      expect(domElementVisibilityService.isElementHiddenByCss(passwordInput)).toEqual(true);
+    });
+
+    it("returns true for an opacity: 0 input when its ancestor is hidden, label does not overlap, or pointer-events is none", () => {
+      document.body.innerHTML = `
+        <div id="hidden-parent" style="opacity: 0;">
+          <label id="l1" for="p1">Password</label>
+          <input type="password" id="p1" style="opacity: 0;" />
+        </div>
+        <div>
+          <label id="l2" for="p2">Password</label>
+          <input type="password" id="p2" style="opacity: 0;" />
+        </div>
+        <div>
+          <label id="l3" for="p3">Password</label>
+          <input type="password" id="p3" style="opacity: 0; pointer-events: none;" />
+        </div>
+      `;
+      const box = createBoundingClientRectMock({
+        left: 100,
+        top: 200,
+        right: 400,
+        bottom: 248,
+        width: 300,
+        height: 48,
+      });
+      const overlappingLabel = createBoundingClientRectMock({
+        left: 116,
+        top: 212,
+        right: 188,
+        bottom: 236,
+        width: 72,
+        height: 24,
+      });
+      const distantLabel = createBoundingClientRectMock({
+        left: 116,
+        top: 20,
+        right: 188,
+        bottom: 44,
+        width: 72,
+        height: 24,
+      });
+
+      const p1 = document.getElementById("p1") as HTMLInputElement;
+      const p2 = document.getElementById("p2") as HTMLInputElement;
+      const p3 = document.getElementById("p3") as HTMLInputElement;
+      jest.spyOn(p1, "getBoundingClientRect").mockReturnValue(box);
+      jest
+        .spyOn(document.getElementById("l1")!, "getBoundingClientRect")
+        .mockReturnValue(overlappingLabel);
+      jest.spyOn(p2, "getBoundingClientRect").mockReturnValue(box);
+      jest
+        .spyOn(document.getElementById("l2")!, "getBoundingClientRect")
+        .mockReturnValue(distantLabel);
+      jest.spyOn(p3, "getBoundingClientRect").mockReturnValue(box);
+      jest
+        .spyOn(document.getElementById("l3")!, "getBoundingClientRect")
+        .mockReturnValue(overlappingLabel);
+
+      expect(domElementVisibilityService.isElementHiddenByCss(p1)).toEqual(true);
+      expect(domElementVisibilityService.isElementHiddenByCss(p2)).toEqual(true);
+      expect(domElementVisibilityService.isElementHiddenByCss(p3)).toEqual(true);
+    });
+
     it("returns true when the element has a `clip-path` CSS rule applied to it that hides the element either inline or in a computed style", () => {
       document.body.innerHTML = `
         <input type="text" name="username" id="username" style="clip-path: inset(50%);" />

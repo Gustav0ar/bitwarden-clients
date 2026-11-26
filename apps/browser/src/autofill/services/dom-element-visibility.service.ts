@@ -37,11 +37,14 @@ class DomElementVisibilityService implements DomElementVisibilityServiceInterfac
     this.cachedComputedStyle = null;
 
     if (
-      this.isElementInvisible(element) ||
       this.isElementNotDisplayed(element) ||
       this.isElementNotVisible(element) ||
       this.isElementClipped(element)
     ) {
+      return true;
+    }
+
+    if (this.isElementInvisible(element) && !this.hasVisibleOverlappingLabel(element)) {
       return true;
     }
 
@@ -53,6 +56,68 @@ class DomElementVisibilityService implements DomElementVisibilityServiceInterfac
       }
 
       parentElement = parentElement.parentElement;
+    }
+
+    return false;
+  }
+
+  /**
+   * Floating-label UI kits (such as Vuetify's `.v-text-field input`) hide an empty, unfocused
+   * `<input>` with `opacity: 0` while rendering its associated `<label>` inside the input's box.
+   * Treat such inputs as visible only when interactive, empty, and paired with a visibly rendered
+   * label overlapping the input's own bounds (ancestor hiding is still enforced by the caller).
+   */
+  private hasVisibleOverlappingLabel(element: HTMLElement): boolean {
+    if (element.tagName !== "INPUT") {
+      return false;
+    }
+
+    const input = element as HTMLInputElement;
+    if (input.type === "hidden" || input.value !== "") {
+      return false;
+    }
+
+    if (this.getElementStyle(input, "pointer-events") === "none") {
+      return false;
+    }
+
+    const labels = input.labels;
+    if (!labels || labels.length === 0) {
+      return false;
+    }
+
+    const inputRect = input.getBoundingClientRect();
+    if (inputRect.width < 10 || inputRect.height < 10) {
+      return false;
+    }
+
+    for (const label of Array.from(labels)) {
+      if (label.getAttribute("aria-hidden") === "true" || !label.textContent?.trim()) {
+        continue;
+      }
+
+      const labelRect = label.getBoundingClientRect();
+      if (
+        labelRect.width < 10 ||
+        labelRect.height < 10 ||
+        labelRect.width > inputRect.width * 1.5 ||
+        labelRect.height > inputRect.height * 1.5
+      ) {
+        continue;
+      }
+
+      const overlapsInput =
+        labelRect.left < inputRect.right &&
+        labelRect.right > inputRect.left &&
+        labelRect.top < inputRect.bottom &&
+        labelRect.bottom > inputRect.top;
+      if (!overlapsInput) {
+        continue;
+      }
+
+      if (!this.isElementHiddenByCss(label)) {
+        return true;
+      }
     }
 
     return false;
