@@ -93,8 +93,19 @@ export class AutoFillConstants {
     "benutzer name",
     "benutzerid",
     "benutzer id",
+    // Portuguese
+    "usuario",
+    "usuário",
+    "nome de usuario",
+    "nome de usuário",
     ...AutoFillConstants.EmailFieldNames,
   ];
+
+  /**
+   * Regional identifiers that act as usernames on login forms, but also appear on ordinary fiscal
+   * or checkout forms. Only qualify them as login usernames when positive login context exists.
+   */
+  static readonly ContextualLoginIdentifierFieldNames: string[] = ["cpf", "cnpj"];
 
   static readonly UsernameFieldNames: string[] = [
     ...AutoFillConstants.UnambiguousUsernameFieldNames,
@@ -181,6 +192,19 @@ export class AutoFillConstants {
     "neuer benutzer",
     "neues passwort",
     "neue e-mail",
+    "nova senha",
+    "criar senha",
+    "criar uma senha",
+    "criar conta",
+    "confirmar senha",
+    "confirme sua senha",
+    "confirme a senha",
+    "repita a senha",
+    "repetir senha",
+    "novo usuario",
+    "novo usuário",
+    "novo email",
+    "novo e-mail",
     "pwdcheck",
   ];
 
@@ -193,6 +217,11 @@ export class AutoFillConstants {
     "change password",
     "current password",
     "kennwort ändern",
+    "alterar senha",
+    "atualizar senha",
+    "trocar senha",
+    "mudar senha",
+    "senha atual",
   ];
 
   /**
@@ -218,6 +247,10 @@ export class AutoFillConstants {
     "login",
     "log on",
     "logon",
+    "entrar",
+    "acessar",
+    "fazer login",
+    "acesse sua conta",
   ] as const;
 
   static readonly FieldIgnoreList: string[] = ["captcha", "findanything", "forgot"];
@@ -225,8 +258,12 @@ export class AutoFillConstants {
   /** Normalized substring tokens that identify a field as password-like. */
   static readonly PasswordFieldNameTokens: string[] = ["password", "passwd"];
 
+  /** Whole word/identifier tokens that identify a field as password-like without matching words like `resenha`. */
+  static readonly PasswordFieldWordTokens: string[] = ["senha"];
+
   static readonly PasswordFieldExcludeList: string[] = [
     "hint",
+    "dica",
     ...AutoFillConstants.FieldIgnoreList,
     ...AutoFillConstants.TotpFieldNames,
   ];
@@ -1092,6 +1129,13 @@ export const SubmitLoginButtonNames: string[] = [
   "continue",
   "next",
   "verify",
+  "entrar",
+  "acessar",
+  "avancar",
+  "avançar",
+  "continuar",
+  "proximo",
+  "próximo",
 ];
 
 export const SubmitChangePasswordButtonNames: string[] = [
@@ -1101,4 +1145,8 @@ export const SubmitChangePasswordButtonNames: string[] = [
   "updatepassword",
   "changepassword",
   "resetpassword",
+  "alterarsenha",
+  "salvarsenha",
+  "atualizarsenha",
+  "trocarsenha",
 ];

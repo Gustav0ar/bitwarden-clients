@@ -295,3 +295,73 @@ export function isAmbiguousFieldNonLogin(
 
   return anyFieldInFormMatches(field, pageDetails, keywords);
 }
+
+/**
+ * Identifies whether a field value looks like a password field, matching substring tokens
+ * (`password`, `passwd`) and whole word/identifier tokens (`senha` without matching `resenha`).
+ */
+export function valueIsLikePassword(value: string): boolean {
+  if (value == null) {
+    return false;
+  }
+  const cleanedValue = value.toLowerCase().replace(/[\s_-]/g, "");
+  const matchesSubstringToken = AutoFillConstants.PasswordFieldNameTokens.some(
+    (token) => cleanedValue.indexOf(token) > -1,
+  );
+  const wordTokens = value
+    .replace(/([\p{Ll}\d])([\p{Lu}])/gu, "$1 $2")
+    .toLowerCase()
+    .split(/[^\p{L}]+/gu)
+    .filter(Boolean);
+  const matchesWordToken = AutoFillConstants.PasswordFieldWordTokens.some((token) =>
+    wordTokens.includes(token),
+  );
+
+  if (!matchesSubstringToken && !matchesWordToken) {
+    return false;
+  }
+
+  return !AutoFillConstants.PasswordFieldExcludeList.some(
+    (excluded) => cleanedValue.indexOf(excluded) > -1,
+  );
+}
+
+/**
+ * Qualifies regional identifiers (such as CPF/CNPJ) as login usernames only when positive login
+ * context is present, avoiding false positives on fiscal, invoice, or checkout forms.
+ */
+export function isContextualLoginIdentifierField(
+  field: AutofillField,
+  pageDetails: AutofillPageDetails,
+  hasPasswordField: boolean,
+): boolean {
+  if (
+    !fieldContainsKeyword(
+      field,
+      AutoFillConstants.ContextualLoginIdentifierFieldNames,
+      KeywordMatchMode.MatchesToken,
+    )
+  ) {
+    return false;
+  }
+  if (field.autoCompleteType?.toLowerCase().split(/\s+/).includes("username")) {
+    return true;
+  }
+  if (hasPasswordField) {
+    return true;
+  }
+  const parentForm = field.form ? pageDetails.forms?.[field.form] : undefined;
+  if (!parentForm) {
+    return false;
+  }
+  if (formContainsKeyword(parentForm, AutoFillConstants.StrongLoginHeadingKeywords)) {
+    return true;
+  }
+  return (
+    classifyHeadings(
+      parentForm.htmlAncestorHeadings,
+      AutoFillConstants.StrongLoginHeadingKeywords,
+      AutoFillConstants.ComprehensiveNonLoginKeywords,
+    ) === "login"
+  );
+}

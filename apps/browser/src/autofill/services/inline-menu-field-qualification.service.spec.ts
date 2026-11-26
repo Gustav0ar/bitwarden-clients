@@ -34,6 +34,114 @@ describe("InlineMenuFieldQualificationService", () => {
       );
     });
 
+    it.each([
+      { htmlID: "cpf", type: "tel", placeholder: "Digite seu CPF" },
+      { htmlID: "cnpj", type: "text", placeholder: "CNPJ" },
+      { htmlID: "usuario", type: "text", placeholder: "Nome de usuário" },
+    ])("qualifies Portuguese login username field $htmlID with a password field", (attrs) => {
+      const username = createAutofillFieldMock(attrs);
+      const password = createAutofillFieldMock({ type: "password", htmlID: "senha" });
+      pageDetails.fields = [username, password];
+
+      expect(inlineMenuFieldQualificationService.isFieldForLoginForm(username, pageDetails)).toBe(
+        true,
+      );
+    });
+
+    it("qualifies CPF-first login forms with a login signal but skips fiscal CPF forms", () => {
+      const loginCpf = createAutofillFieldMock({
+        htmlID: "cpf",
+        type: "tel",
+        placeholder: "Digite seu CPF",
+        form: "login-form",
+      });
+      pageDetails.forms = {
+        "login-form": createAutofillFormMock({
+          htmlID: "loginData",
+          htmlAncestorHeadings: ["Acesse sua conta"],
+        }),
+      };
+      pageDetails.fields = [loginCpf];
+      expect(inlineMenuFieldQualificationService.isFieldForLoginForm(loginCpf, pageDetails)).toBe(
+        true,
+      );
+
+      const fiscalCpf = createAutofillFieldMock({
+        htmlID: "cpf_destinatario",
+        type: "text",
+        placeholder: "CPF do destinatário",
+        form: "invoice-form",
+      });
+      pageDetails.forms = {
+        "invoice-form": createAutofillFormMock({
+          htmlID: "nota-fiscal",
+          htmlAncestorHeadings: ["Emitir nota fiscal"],
+        }),
+      };
+      pageDetails.fields = [fiscalCpf];
+      expect(inlineMenuFieldQualificationService.isFieldForLoginForm(fiscalCpf, pageDetails)).toBe(
+        false,
+      );
+
+      // A formless CPF must not qualify against a password inside a separate form.
+      const formlessCpf = createAutofillFieldMock({
+        htmlID: "cpf",
+        type: "text",
+        placeholder: "CPF na nota",
+        form: undefined,
+      });
+      const separateFormPassword = createAutofillFieldMock({
+        type: "password",
+        htmlID: "password",
+        form: "other-form",
+      });
+      pageDetails.forms = {
+        "other-form": createAutofillFormMock({ htmlID: "other-form" }),
+      };
+      pageDetails.fields = [formlessCpf, separateFormPassword];
+      expect(
+        inlineMenuFieldQualificationService.isFieldForLoginForm(formlessCpf, pageDetails),
+      ).toBe(false);
+    });
+
+    it("recognizes Portuguese senha text fields without matching resenha", () => {
+      const reviewField = createAutofillFieldMock({
+        type: "text",
+        htmlName: "resenha",
+        placeholder: "Escreva sua resenha",
+      });
+      const senhaField = createAutofillFieldMock({
+        type: "text",
+        htmlName: "senha",
+        placeholder: "Digite sua senha",
+      });
+      pageDetails.fields = [reviewField];
+      expect(
+        inlineMenuFieldQualificationService.isFieldForLoginForm(reviewField, pageDetails),
+      ).toBe(false);
+
+      pageDetails.fields = [senhaField];
+      expect(inlineMenuFieldQualificationService.isFieldForLoginForm(senhaField, pageDetails)).toBe(
+        true,
+      );
+    });
+
+    it("qualifies Portuguese new-password and update-password prompts", () => {
+      const newPassword = createAutofillFieldMock({
+        type: "password",
+        placeholder: "Crie sua nova senha",
+      });
+      const currentPassword = createAutofillFieldMock({
+        type: "password",
+        placeholder: "Senha atual",
+      });
+
+      expect(inlineMenuFieldQualificationService.isNewPasswordField(newPassword)).toBe(true);
+      expect(
+        inlineMenuFieldQualificationService.isUpdateCurrentPasswordField(currentPassword),
+      ).toBe(true);
+    });
+
     it("does not disqualify totp fields for premium users", () => {
       inlineMenuFieldQualificationService["premiumEnabled"] = true;
       const field = mock<AutofillField>({

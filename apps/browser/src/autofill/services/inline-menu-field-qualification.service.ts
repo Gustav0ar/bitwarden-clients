@@ -4,9 +4,11 @@ import { sendExtensionMessage } from "../utils";
 import {
   fieldContainsKeyword,
   getSubmitButtonKeywordsSet,
+  isContextualLoginIdentifierField,
   isNonLoginUsernameField,
   isAmbiguousFieldNonLogin,
   KeywordMatchMode,
+  valueIsLikePassword,
 } from "../utils/qualification";
 
 import {
@@ -185,7 +187,8 @@ export class InlineMenuFieldQualificationService implements InlineMenuFieldQuali
       return this.isPasswordFieldForLoginForm(field, pageDetails);
     }
 
-    const isUsernameField = this.isUsernameField(field);
+    const isUsernameField =
+      this.isUsernameField(field) || this.isContextualUsernameField(field, pageDetails);
     if (!isUsernameField) {
       return false;
     }
@@ -1008,6 +1011,28 @@ export class InlineMenuFieldQualificationService implements InlineMenuFieldQuali
     return fieldContainsKeyword(field, AutoFillConstants.UsernameFieldNames);
   };
 
+  private isContextualUsernameField(
+    field: AutofillField,
+    pageDetails: AutofillPageDetails,
+  ): boolean {
+    const fieldType = field.type;
+    if (
+      !fieldType ||
+      !this.usernameFieldTypes.has(fieldType) ||
+      this.isExcludedFieldType(field, this.excludedAutofillFieldTypesSet) ||
+      this.fieldHasDisqualifyingAttributeValue(field) ||
+      this.isTotpField(field)
+    ) {
+      return false;
+    }
+
+    const hasPasswordField = pageDetails.fields.some(
+      (candidate) =>
+        this.isCurrentPasswordField(candidate) && (candidate.form ?? null) === (field.form ?? null),
+    );
+    return isContextualLoginIdentifierField(field, pageDetails, hasPasswordField);
+  }
+
   /**
    * Validates the provided field as an email field.
    *
@@ -1151,17 +1176,7 @@ export class InlineMenuFieldQualificationService implements InlineMenuFieldQuali
    * @param value - The value to validate
    */
   private valueIsLikePassword(value: string): boolean {
-    if (value == null) {
-      return false;
-    }
-    // Removes all whitespace, _ and - characters
-    const cleanedValue = value.toLowerCase().replace(/[\s_-]/g, "");
-
-    if (!AutoFillConstants.PasswordFieldNameTokens.some((t) => cleanedValue.indexOf(t) > -1)) {
-      return false;
-    }
-
-    return !AutoFillConstants.PasswordFieldExcludeList.some((i) => cleanedValue.indexOf(i) > -1);
+    return valueIsLikePassword(value);
   }
 
   /**

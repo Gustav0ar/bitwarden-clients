@@ -60,8 +60,10 @@ import AutofillScript from "../models/autofill-script";
 import { AUTOFILL_DENIED, FillOccurred, FillResult } from "../types/fill-result";
 import {
   fieldContainsKeyword,
+  isContextualLoginIdentifierField,
   isNonLoginUsernameField,
   KeywordMatchMode,
+  valueIsLikePassword,
 } from "../utils/qualification";
 
 import { AutofillLifecycleService } from "./abstractions/autofill-lifecycle.service";
@@ -1213,15 +1215,23 @@ export default class AutofillService implements AutofillServiceInterface {
         const maybeTotpField =
           isTotpCandidate && fieldContainsKeyword(field, AutoFillConstants.AmbiguousTotpFieldNames);
 
+        const hasContextualLoginIdentifier = isContextualLoginIdentifierField(
+          field,
+          pageDetails,
+          false,
+        );
+
         const maybeUsernameField =
           !options.skipUsernameOnlyFill &&
           ["email", "tel", "text"].some((t) => t === field.type) &&
-          fieldContainsKeyword(field, AutoFillConstants.UsernameFieldNames) &&
+          (fieldContainsKeyword(field, AutoFillConstants.UsernameFieldNames) ||
+            hasContextualLoginIdentifier) &&
           !isNonLoginUsernameField(field, pageDetails);
 
         const isUsernameField =
           maybeUsernameField &&
-          fieldContainsKeyword(field, AutoFillConstants.UnambiguousUsernameFieldNames);
+          (fieldContainsKeyword(field, AutoFillConstants.UnambiguousUsernameFieldNames) ||
+            hasContextualLoginIdentifier);
 
         // Classify by signal strength: reliable TOTP, then unambiguous username, then a whole-token
         // TOTP abbreviation (e.g. name="2fa"), then ambiguous username (e.g. "login"), then
@@ -2697,17 +2707,7 @@ export default class AutofillService implements AutofillServiceInterface {
   }
 
   static valueIsLikePassword(value: string) {
-    if (value == null) {
-      return false;
-    }
-    // Removes all whitespace, _ and - characters
-    const cleanedValue = value.toLowerCase().replace(/[\s_-]/g, "");
-
-    if (!AutoFillConstants.PasswordFieldNameTokens.some((t) => cleanedValue.indexOf(t) > -1)) {
-      return false;
-    }
-
-    return !AutoFillConstants.PasswordFieldExcludeList.some((i) => cleanedValue.indexOf(i) > -1);
+    return valueIsLikePassword(value);
   }
 
   static fieldHasDisqualifyingAttributeValue(field: AutofillField) {
@@ -2945,10 +2945,16 @@ export default class AutofillService implements AutofillServiceInterface {
       const isInSameForm =
         field.form != null && passwordField.form != null && field.form === passwordField.form;
 
-      const includesUsernameKeyword = fieldContainsKeyword(
-        field,
-        AutoFillConstants.UsernameFieldNames,
-      );
+      const isSameFormOrBothFormless =
+        isInSameForm || (field.form == null && passwordField.form == null);
+      const includesUsernameKeyword =
+        fieldContainsKeyword(field, AutoFillConstants.UsernameFieldNames) ||
+        (isSameFormOrBothFormless &&
+          fieldContainsKeyword(
+            field,
+            AutoFillConstants.ContextualLoginIdentifierFieldNames,
+            KeywordMatchMode.MatchesToken,
+          ));
 
       // Email/tel fields in the same form are strong candidates even when visibility
       // checks are unreliable

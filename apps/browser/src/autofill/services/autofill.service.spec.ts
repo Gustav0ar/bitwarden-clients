@@ -1985,6 +1985,147 @@ describe("AutofillService", () => {
       options.cipher.login.matchesUri = jest.fn().mockReturnValue(true);
     });
 
+    it("does not fill a visible text field named resenha with a password, but fills senha", async () => {
+      options.cipher.login.username = "user@example.com";
+      options.cipher.login.password = "super-secret";
+      const emptyScript = () => ({
+        ...createAutofillScriptMock(),
+        script: [] as AutofillScript["script"],
+      });
+
+      pageDetails.fields = [
+        createAutofillFieldMock({
+          opid: "resenha-field",
+          type: "text",
+          htmlName: "resenha",
+          placeholder: "Escreva sua resenha",
+          viewable: true,
+        }),
+      ];
+      const reviewScript = await autofillService["generateLoginFillScript"](
+        emptyScript(),
+        pageDetails,
+        {},
+        options,
+      );
+      expect(reviewScript.script).toEqual([]);
+
+      pageDetails.fields = [
+        createAutofillFieldMock({
+          opid: "senha-field",
+          type: "text",
+          htmlName: "senha",
+          placeholder: "Digite sua senha",
+          viewable: true,
+        }),
+      ];
+      const passwordScript = await autofillService["generateLoginFillScript"](
+        emptyScript(),
+        pageDetails,
+        {},
+        options,
+      );
+      expect(passwordScript.script).toContainEqual(["fill_by_opid", "senha-field", "super-secret"]);
+    });
+
+    it("fills CPF on a CPF-first login form but skips a passwordless fiscal CPF form", async () => {
+      options.cipher.login.username = "12345678900";
+      options.cipher.login.password = "super-secret";
+      const emptyScript = () => ({
+        ...createAutofillScriptMock(),
+        script: [] as AutofillScript["script"],
+      });
+
+      pageDetails.forms = {
+        "invoice-form": createAutofillFormMock({
+          htmlID: "nota-fiscal",
+          htmlAncestorHeadings: ["Emitir nota fiscal"],
+        }),
+      };
+      pageDetails.fields = [
+        createAutofillFieldMock({
+          opid: "fiscal-cpf",
+          type: "text",
+          htmlID: "cpf_destinatario",
+          placeholder: "CPF do destinatário",
+          form: "invoice-form",
+          viewable: true,
+        }),
+      ];
+      const fiscalScript = await autofillService["generateLoginFillScript"](
+        emptyScript(),
+        pageDetails,
+        {},
+        options,
+      );
+      expect(fiscalScript.script).toEqual([]);
+
+      pageDetails.forms = {
+        "login-form": createAutofillFormMock({
+          htmlID: "loginData",
+          htmlAncestorHeadings: ["Acesse sua conta"],
+        }),
+      };
+      pageDetails.fields = [
+        createAutofillFieldMock({
+          opid: "login-cpf",
+          type: "tel",
+          htmlID: "cpf",
+          placeholder: "Digite seu CPF",
+          form: "login-form",
+          viewable: true,
+        }),
+      ];
+      const loginScript = await autofillService["generateLoginFillScript"](
+        emptyScript(),
+        pageDetails,
+        {},
+        options,
+      );
+      expect(loginScript.script).toContainEqual(["fill_by_opid", "login-cpf", "12345678900"]);
+
+      // An invoice CPF in one form must not be paired with a password-only login in another form.
+      pageDetails.forms = {
+        "invoice-form": createAutofillFormMock({ htmlID: "nota-fiscal" }),
+        "login-form": createAutofillFormMock({ htmlID: "login-only" }),
+      };
+      pageDetails.fields = [
+        createAutofillFieldMock({
+          opid: "invoice-cpf",
+          type: "text",
+          htmlID: "cpf",
+          placeholder: "CPF na nota",
+          form: "invoice-form",
+          elementNumber: 0,
+          viewable: true,
+        }),
+        createAutofillFieldMock({
+          opid: "login-password",
+          type: "password",
+          htmlID: "password",
+          form: "login-form",
+          elementNumber: 1,
+          viewable: true,
+        }),
+      ];
+      const crossFormScript = await autofillService["generateLoginFillScript"](
+        emptyScript(),
+        pageDetails,
+        {},
+        options,
+      );
+      expect(crossFormScript.script).not.toContainEqual([
+        "fill_by_opid",
+        "invoice-cpf",
+        "12345678900",
+      ]);
+      expect(crossFormScript.script).toContainEqual([
+        "fill_by_opid",
+        "login-password",
+        "super-secret",
+      ]);
+    });
+
     it("returns null if the cipher does not have login data", async () => {
       options.cipher.login = undefined;
       jest.spyOn(autofillService as any, "inUntrustedIframe");
