@@ -5,10 +5,14 @@ import { DefaultProcessReloadService } from "@bitwarden/common/key-management/pr
 import { VaultTimeoutSettingsService } from "@bitwarden/common/key-management/vault-timeout";
 import { LogService } from "@bitwarden/common/platform/abstractions/log.service";
 import { MessagingService } from "@bitwarden/common/platform/abstractions/messaging.service";
+import { UserId } from "@bitwarden/user-core";
 
 import { BrowserApi } from "../platform/browser/browser-api";
 import BrowserPopupUtils from "../platform/browser/browser-popup-utils";
 import { BrowserTaskSchedulerService } from "../platform/services/abstractions/browser-task-scheduler.service";
+
+import { BackgroundBrowserBiometricsService } from "./biometrics/background-browser-biometrics.service";
+import { standaloneLinuxBiometrics } from "./biometrics/standalone-linux-biometrics";
 
 /**
  * Browser implementation of the process reload. The extension is wiped by restarting it,
@@ -23,6 +27,7 @@ export class BrowserProcessReloadService extends DefaultProcessReloadService {
     logService: LogService,
     authService: AuthService,
     private taskSchedulerService: BrowserTaskSchedulerService,
+    private readonly biometricsService: BackgroundBrowserBiometricsService,
   ) {
     super(
       pinService,
@@ -31,6 +36,14 @@ export class BrowserProcessReloadService extends DefaultProcessReloadService {
       accountService,
       logService,
       authService,
+    );
+  }
+
+  protected override async hasAfterFirstUnlockMethod(userId: UserId): Promise<boolean> {
+    return (
+      (await super.hasAfterFirstUnlockMethod(userId)) ||
+      // Restarting the extension drops memory-only helper keys; persistent keyring keys survive.
+      (standaloneLinuxBiometrics && (await this.biometricsService.needsProcessSurvival(userId)))
     );
   }
 

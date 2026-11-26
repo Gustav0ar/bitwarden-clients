@@ -7,7 +7,6 @@ import { ActivatedRoute, Router, RouterModule } from "@angular/router";
 import {
   BehaviorSubject,
   concatMap,
-  distinctUntilChanged,
   firstValueFrom,
   map,
   Observable,
@@ -62,6 +61,11 @@ import { SessionTimeoutSettingsComponent } from "@bitwarden/key-management-ui";
 import { LegacyCompatKeyService } from "@bitwarden/legacy-crypto";
 import { LockService, LockSource } from "@bitwarden/unlock";
 
+import {
+  setStandaloneBiometrics,
+  StandaloneEnrollmentResult,
+  standaloneLinuxBiometrics,
+} from "../../../key-management/biometrics/standalone-linux-biometrics";
 import {
   NativeMessagingPermissionDialogComponent,
   NativeMessagingPermissionDialogType,
@@ -172,9 +176,9 @@ export class AccountSecurityComponent implements OnInit, OnDestroy {
 
     // Check if user phishing detection available
     this.phishingDetectionAvailable$ = this.phishingDetectionSettingsService.available$;
-    this.sharedUnlockFeatureEnabled$ = this.configService.getFeatureFlag$(
-      FeatureFlag.SharedUnlockPart2,
-    );
+    this.sharedUnlockFeatureEnabled$ = standaloneLinuxBiometrics
+      ? of(false)
+      : this.configService.getFeatureFlag$(FeatureFlag.SharedUnlockPart2);
 
     this.showSharedUnlockWithDesktop = !this.platformUtilsService.isSafari();
   }
@@ -251,10 +255,9 @@ export class AccountSecurityComponent implements OnInit, OnDestroy {
 
     this.form.controls.biometric.valueChanges
       .pipe(
-        distinctUntilChanged(),
         concatMap(async (enabled) => {
           await this.updateBiometric(enabled);
-          if (enabled) {
+          if (this.form.controls.biometric.value) {
             this.form.controls.enableAutoBiometricsPrompt.enable();
           } else {
             this.form.controls.enableAutoBiometricsPrompt.disable();
@@ -379,6 +382,31 @@ export class AccountSecurityComponent implements OnInit, OnDestroy {
    */
   async updateBiometric(enabled: boolean) {
     const userId = await firstValueFrom(this.accountService.activeAccount$.pipe(getUserId));
+    if (standaloneLinuxBiometrics) {
+      const reply = await BrowserApi.sendMessageWithResponse<{
+        result?: StandaloneEnrollmentResult;
+      }>(setStandaloneBiometrics, { userId, enabled });
+      const result = reply?.result;
+      if (result?.ok !== true) {
+        this.form.controls.biometric.setValue(
+          await this.vaultTimeoutSettingsService.isBiometricLockSet(userId),
+          { emitEvent: false },
+        );
+        if (result?.reason === "denied") {
+          return;
+        }
+        this.toastService.showToast({
+          variant: "error",
+          title: this.i18nService.t("biometricsNotAvailableTitle"),
+          message: this.i18nService.t(
+            result?.reason === "keyring_locked"
+              ? "biometricsKeyringLockedDesc"
+              : "biometricsNotAvailableDesc",
+          ),
+        });
+      }
+      return;
+    }
     if (enabled) {
       const hadPermission = await BrowserApi.permissionsGranted(["nativeMessaging"]);
       if (!hadPermission) {

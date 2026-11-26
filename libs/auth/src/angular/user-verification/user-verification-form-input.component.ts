@@ -2,7 +2,7 @@
 // @ts-strict-ignore
 import { animate, style, transition, trigger } from "@angular/animations";
 import { CommonModule } from "@angular/common";
-import { Component, EventEmitter, Input, OnDestroy, OnInit, Output } from "@angular/core";
+import { Component, EventEmitter, inject, Input, OnDestroy, OnInit, Output } from "@angular/core";
 import {
   ControlValueAccessor,
   FormControl,
@@ -10,16 +10,18 @@ import {
   NG_VALUE_ACCESSOR,
   ReactiveFormsModule,
 } from "@angular/forms";
-import { BehaviorSubject, Subject, takeUntil } from "rxjs";
+import { BehaviorSubject, firstValueFrom, map, Subject, takeUntil } from "rxjs";
 
 import { JslibModule } from "@bitwarden/angular/jslib.module";
 import { UserVerificationBiometricsIcon } from "@bitwarden/assets/svg";
+import { AccountService } from "@bitwarden/common/auth/abstractions/account.service";
 import { UserVerificationService } from "@bitwarden/common/auth/abstractions/user-verification/user-verification.service.abstraction";
 import { VerificationType } from "@bitwarden/common/auth/enums/verification-type";
 import { UserVerificationOptions } from "@bitwarden/common/auth/types/user-verification-options";
 import { VerificationWithSecret } from "@bitwarden/common/auth/types/verification";
 import { I18nService } from "@bitwarden/common/platform/abstractions/i18n.service";
 import { Utils } from "@bitwarden/common/platform/misc/utils";
+import { UserId } from "@bitwarden/common/types/guid";
 // This import has been flagged as unallowed for this class. It may be involved in a circular dependency loop.
 // eslint-disable-next-line no-restricted-imports
 import {
@@ -193,6 +195,8 @@ export class UserVerificationFormInputComponent implements ControlValueAccessor,
 
   private onChange: (value: VerificationWithSecret) => void;
   private destroy$ = new Subject<void>();
+  private readonly accountService = inject(AccountService, { optional: true });
+  private boundUserId: UserId | undefined;
 
   constructor(
     private userVerificationService: UserVerificationService,
@@ -200,6 +204,11 @@ export class UserVerificationFormInputComponent implements ControlValueAccessor,
   ) {}
 
   async ngOnInit() {
+    if (this.accountService) {
+      this.boundUserId = await firstValueFrom(
+        this.accountService.activeAccount$.pipe(map((account) => account?.id)),
+      );
+    }
     this.userVerificationOptions =
       await this.userVerificationService.getAvailableVerificationOptions(this.verificationType);
 
@@ -274,6 +283,7 @@ export class UserVerificationFormInputComponent implements ControlValueAccessor,
 
     const biometricsResult = await this.userVerificationService.verifyUser({
       type: VerificationType.Biometrics,
+      userId: this.boundUserId,
     });
 
     this.biometricsVerificationResultChange.emit(biometricsResult);

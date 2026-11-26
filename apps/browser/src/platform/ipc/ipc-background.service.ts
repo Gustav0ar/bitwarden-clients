@@ -12,6 +12,8 @@ import {
   IpcClient,
 } from "@bitwarden/sdk-internal";
 
+import { standaloneLinuxBiometrics } from "../../key-management/biometrics/standalone-linux-biometrics";
+
 import { BrowserForegroundIpcTransport, DesktopIpcTransport, WebIpcTransport } from "./transports";
 
 export class IpcBackgroundService extends IpcService {
@@ -87,7 +89,7 @@ export class IpcBackgroundService extends IpcService {
         version: await this.platformUtilsService.getApplicationVersion(),
       });
 
-      if (!this.platformUtilsService.isSafari()) {
+      if (!this.platformUtilsService.isSafari() && !standaloneLinuxBiometrics) {
         this.desktopTransport = new DesktopIpcTransport(this.client, this.logService, receive);
         this.desktopTransport.init();
       }

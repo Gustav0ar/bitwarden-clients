@@ -6,7 +6,14 @@ import { IpcService } from "@bitwarden/common/platform/ipc";
 import { BroadcastGroup, BroadcastResolution, Endpoint } from "@bitwarden/sdk-internal";
 
 import { IpcBackgroundService } from "./ipc-background.service";
-import { BrowserForegroundIpcTransport } from "./transports";
+import { BrowserForegroundIpcTransport, DesktopIpcTransport } from "./transports";
+
+let mockStandaloneLinuxBiometrics = false;
+jest.mock("../../key-management/biometrics/standalone-linux-biometrics", () => ({
+  get standaloneLinuxBiometrics() {
+    return mockStandaloneLinuxBiometrics;
+  },
+}));
 
 /** The `resolve` the service hands to the SDK's communication backend. */
 let backendResolve: (group: BroadcastGroup) => Promise<BroadcastResolution>;
@@ -36,7 +43,9 @@ describe("IpcBackgroundService", () => {
 
   beforeEach(async () => {
     jest.clearAllMocks();
+    mockStandaloneLinuxBiometrics = false;
     jest.spyOn(IpcService.prototype as any, "initWithClient").mockResolvedValue(undefined);
+    jest.spyOn(IpcService.prototype, "client", "get").mockReturnValue({} as any);
 
     connectedEndpoints = [];
     jest.mocked(BrowserForegroundIpcTransport).mockImplementation(
@@ -65,5 +74,19 @@ describe("IpcBackgroundService", () => {
 
   it("does not support the browser background group", async () => {
     await expect(backendResolve("AllBrowserBackground")).resolves.toBe("Unsupported");
+  });
+
+  it("initializes DesktopIpcTransport when standalone Linux biometrics is off", () => {
+    expect(DesktopIpcTransport).toHaveBeenCalledTimes(1);
+  });
+
+  it("skips DesktopIpcTransport when standalone Linux biometrics is enabled", async () => {
+    jest.clearAllMocks();
+    mockStandaloneLinuxBiometrics = true;
+
+    const sut = new IpcBackgroundService(mock<PlatformUtilsService>(), mock<LogService>());
+    await sut.init();
+
+    expect(DesktopIpcTransport).not.toHaveBeenCalled();
   });
 });

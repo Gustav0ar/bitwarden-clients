@@ -150,7 +150,7 @@ export class UserVerificationService implements UserVerificationServiceAbstracti
       case VerificationType.PIN:
         return this.verifyUserByPIN(verification, userId);
       case VerificationType.Biometrics:
-        return this.verifyUserByBiometrics();
+        return this.verifyUserByBiometrics(verification.userId, userId);
       default: {
         // Compile-time check for exhaustive switch
         const _exhaustiveCheck: never = verification;
@@ -232,8 +232,14 @@ export class UserVerificationService implements UserVerificationServiceAbstracti
     return await this.pinService.validatePin(verification.secret, userId);
   }
 
-  private async verifyUserByBiometrics(): Promise<boolean> {
-    return this.biometricsService.authenticateWithBiometrics();
+  private async verifyUserByBiometrics(
+    boundUserId?: UserId,
+    activeUserId?: UserId,
+  ): Promise<boolean> {
+    if (boundUserId != null && activeUserId != null && boundUserId !== activeUserId) {
+      return false;
+    }
+    return this.biometricsService.authenticateWithBiometrics(boundUserId ?? activeUserId);
   }
 
   async requestOTP() {

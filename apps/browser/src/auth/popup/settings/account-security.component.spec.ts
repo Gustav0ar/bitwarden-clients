@@ -40,6 +40,7 @@ import { SessionTimeoutSettingsComponent } from "@bitwarden/key-management-ui";
 import { LegacyCompatKeyService } from "@bitwarden/legacy-crypto";
 import { LockService } from "@bitwarden/unlock";
 
+import * as standaloneBiometrics from "../../../key-management/biometrics/standalone-linux-biometrics";
 import { NativeMessagingPermissionDialogComponent } from "../../../key-management/shared-unlock/popup/native-messaging-permission-dialog.component";
 import { BrowserApi } from "../../../platform/browser/browser-api";
 import BrowserPopupUtils from "../../../platform/browser/browser-popup-utils";
@@ -202,6 +203,7 @@ describe("AccountSecurityComponent", () => {
   });
 
   afterEach(() => {
+    jest.restoreAllMocks();
     jest.resetAllMocks();
   });
 
@@ -441,6 +443,68 @@ describe("AccountSecurityComponent", () => {
           true,
           mockUserId,
         );
+      });
+
+      it("stays silent when standalone biometric enrollment is cancelled", async () => {
+        jest.replaceProperty(standaloneBiometrics, "standaloneLinuxBiometrics", true);
+        const toastService = TestBed.inject(ToastService) as MockProxy<ToastService>;
+        vaultTimeoutSettingsService.isBiometricLockSet.mockResolvedValue(false);
+        const sendSpy = jest.spyOn(BrowserApi, "sendMessageWithResponse").mockResolvedValue({
+          result: { ok: false, reason: "denied" },
+        });
+
+        await component.ngOnInit();
+        await component.updateBiometric(true);
+
+        expect(sendSpy).toHaveBeenCalledWith("setStandaloneBiometrics", {
+          userId: mockUserId,
+          enabled: true,
+        });
+        expect(component.form.controls.biometric.value).toBe(false);
+        expect(toastService.showToast).not.toHaveBeenCalled();
+      });
+
+      it("shows the keyring-locked message when standalone enrollment hits a locked keyring", async () => {
+        jest.replaceProperty(standaloneBiometrics, "standaloneLinuxBiometrics", true);
+        const toastService = TestBed.inject(ToastService) as MockProxy<ToastService>;
+        vaultTimeoutSettingsService.isBiometricLockSet.mockResolvedValue(false);
+        const sendSpy = jest.spyOn(BrowserApi, "sendMessageWithResponse").mockResolvedValue({
+          result: { ok: false, reason: "keyring_locked" },
+        });
+
+        await component.ngOnInit();
+        await component.updateBiometric(true);
+
+        expect(sendSpy).toHaveBeenCalledWith("setStandaloneBiometrics", {
+          userId: mockUserId,
+          enabled: true,
+        });
+        expect(toastService.showToast).toHaveBeenCalledWith({
+          variant: "error",
+          title: "biometricsNotAvailableTitle-used-i18n",
+          message: "biometricsKeyringLockedDesc-used-i18n",
+        });
+      });
+
+      it("allows retrying the biometric toggle after a cancelled standalone prompt", async () => {
+        jest.replaceProperty(standaloneBiometrics, "standaloneLinuxBiometrics", true);
+        vaultTimeoutSettingsService.isBiometricLockSet.mockResolvedValue(false);
+        const sendSpy = jest
+          .spyOn(BrowserApi, "sendMessageWithResponse")
+          .mockResolvedValueOnce({ result: { ok: false, reason: "denied" } })
+          .mockResolvedValueOnce({ result: { ok: true } });
+
+        // Wait for beforeEach's initial ngOnInit() subscription to finish attaching.
+        await new Promise((resolve) => setTimeout(resolve, 0));
+
+        component.form.controls.biometric.setValue(true);
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        expect(component.form.controls.biometric.value).toBe(false);
+
+        component.form.controls.biometric.setValue(true);
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        expect(sendSpy).toHaveBeenCalledTimes(2);
+        expect(component.form.controls.biometric.value).toBe(true);
       });
     });
   });

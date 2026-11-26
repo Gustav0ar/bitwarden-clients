@@ -465,6 +465,26 @@ describe("UserVerificationService", () => {
     });
   });
 
+  describe("verifyUser biometrics", () => {
+    it("forwards the bound userId when it matches the active account", async () => {
+      biometricsService.authenticateWithBiometrics.mockResolvedValueOnce(true);
+
+      await expect(
+        sut.verifyUser({ type: VerificationType.Biometrics, userId: mockUserId }),
+      ).resolves.toBe(true);
+      expect(biometricsService.authenticateWithBiometrics).toHaveBeenCalledWith(mockUserId);
+    });
+
+    it("rejects without prompting when the bound userId does not match the active account", async () => {
+      const otherUserId = Utils.newGuid() as UserId;
+
+      await expect(
+        sut.verifyUser({ type: VerificationType.Biometrics, userId: otherUserId }),
+      ).resolves.toBe(false);
+      expect(biometricsService.authenticateWithBiometrics).not.toHaveBeenCalled();
+    });
+  });
+
   // Helpers
   function setMasterPasswordAvailability(hasMasterPassword: boolean) {
     userDecryptionOptionsService.hasMasterPasswordById$.mockReturnValue(of(hasMasterPassword));

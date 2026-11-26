@@ -3548,6 +3548,9 @@
   "biometricsNotAvailableDesc": {
     "message": "Biometric unlock is currently unavailable. Please try again later."
   },
+  "biometricsKeyringLockedDesc": {
+    "message": "Unlock your Linux keyring and try again."
+  },
   "biometricsFailedTitle": {
     "message": "Biometrics failed"
   },

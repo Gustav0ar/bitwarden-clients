@@ -19,7 +19,7 @@ export abstract class BiometricsService {
    * Performs a biometric prompt, without unlocking any keys
    * @returns true if the biometric prompt was successful, false otherwise
    */
-  abstract authenticateWithBiometrics(): Promise<boolean>;
+  abstract authenticateWithBiometrics(userId?: UserId): Promise<boolean>;
 
   /**
    * Gets the status of biometrics for the platform system states.

@@ -19,7 +19,9 @@ module.exports.getEnv = function getEnv(params) {
 };
 
 const DEFAULT_PARAMS = {
-  outputPath: path.resolve(__dirname, "build"),
+  outputPath: process.env.BW_OUTPUT_PATH
+    ? path.resolve(process.env.BW_OUTPUT_PATH)
+    : path.resolve(__dirname, "build"),
 };
 
 /**
@@ -135,6 +137,13 @@ module.exports.buildConfig = function buildConfig(params) {
     new webpack.DefinePlugin({
       "process.env": {
         ENV: JSON.stringify(ENV),
+        BW_STANDALONE_LINUX_BIOMETRICS: JSON.stringify(
+          browser === "chrome" &&
+            manifestVersion === 3 &&
+            process.env.BW_STANDALONE_LINUX_BIOMETRICS === "true"
+            ? "true"
+            : "false",
+        ),
         BW_INCLUDE_CONTENT_SCRIPT_MEASUREMENTS: JSON.stringify(
           process.env.BW_INCLUDE_CONTENT_SCRIPT_MEASUREMENTS === "true",
         ),

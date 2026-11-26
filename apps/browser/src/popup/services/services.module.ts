@@ -415,7 +415,7 @@ const safeProviders: SafeProvider[] = [
   safeProvider({
     provide: BiometricsService,
     useClass: ForegroundBrowserBiometricsService,
-    deps: [PlatformUtilsService],
+    deps: [PlatformUtilsService, AccountServiceAbstraction],
   }),
   safeProvider({
     provide: SyncService,

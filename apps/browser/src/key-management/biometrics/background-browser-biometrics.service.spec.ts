@@ -1,4 +1,5 @@
 import { mock } from "jest-mock-extended";
+import { of } from "rxjs";
 
 import { VaultTimeoutSettingsService } from "@bitwarden/common/key-management/vault-timeout";
 import { ConfigService } from "@bitwarden/common/platform/abstractions/config/config.service";
@@ -27,6 +28,15 @@ import { NativeMessagingBackground } from "../../background/nativeMessaging.back
 import { BrowserApi } from "../../platform/browser/browser-api";
 
 import { BackgroundBrowserBiometricsService } from "./background-browser-biometrics.service";
+import { StandaloneLinuxBiometrics } from "./standalone-linux-biometrics";
+
+let mockStandaloneLinuxBiometrics = false;
+jest.mock("./standalone-linux-biometrics", () => {
+  const actual = jest.requireActual("./standalone-linux-biometrics");
+  return Object.defineProperty({ ...actual }, "standaloneLinuxBiometrics", {
+    get: () => mockStandaloneLinuxBiometrics,
+  });
+});
 
 jest.mock("@bitwarden/sdk-internal", () => ({
   ...jest.requireActual("@bitwarden/sdk-internal"),
@@ -54,6 +64,7 @@ describe("background browser biometrics service tests", function () {
 
   beforeEach(async () => {
     jest.resetAllMocks();
+    mockStandaloneLinuxBiometrics = false;
     jest.useFakeTimers();
     // jsdom has no `AbortSignal.timeout`, which the SDK IPC path uses.
     AbortSignal.timeout = jest.fn(() => new AbortController().signal);
@@ -277,5 +288,160 @@ describe("background browser biometrics service tests", function () {
         expect(result).toBe(expected);
       },
     );
+  });
+
+  describe("standalone Linux biometrics", () => {
+    let standaloneService: BackgroundBrowserBiometricsService;
+    let requestSpy: jest.SpyInstance;
+
+    beforeEach(async () => {
+      mockStandaloneLinuxBiometrics = true;
+      standaloneService = new BackgroundBrowserBiometricsService(
+        () => nativeMessagingBackground,
+        () => mockConfigService,
+        logService,
+        () => keyService,
+        biometricStateService,
+        messagingService,
+        () => vaultTimeoutSettingsService,
+        () => ipcService,
+        platformUtilsService,
+      );
+      await standaloneService.setUnlockService(unlockService);
+      biometricStateService.biometricUnlockEnabled$.mockReturnValue(of(true));
+      requestSpy = jest.spyOn(StandaloneLinuxBiometrics.prototype, "request");
+    });
+
+    it("requires process survival for ephemeral enrollments even when Polkit is temporarily unavailable", async () => {
+      requestSpy.mockResolvedValueOnce({
+        kind: "status",
+        available: false,
+        enrolled: true,
+        persistent: false,
+        keyringLocked: false,
+      });
+      await expect(standaloneService.needsProcessSurvival(userId)).resolves.toBe(true);
+
+      requestSpy.mockResolvedValueOnce({
+        kind: "status",
+        available: true,
+        enrolled: true,
+        persistent: true,
+        keyringLocked: false,
+      });
+      await expect(standaloneService.needsProcessSurvival(userId)).resolves.toBe(false);
+    });
+
+    it("retains pending deletion when logout hits a locked keyring and flushes it later", async () => {
+      const unenrollSpy = jest
+        .spyOn(StandaloneLinuxBiometrics.prototype, "unenroll")
+        .mockResolvedValueOnce({ kind: "rejected", reason: "keyring_locked", persistent: true })
+        .mockResolvedValueOnce({ kind: "ok", persistent: true });
+
+      await standaloneService.deleteBiometricUnlockKeyForUser(userId);
+      expect(unenrollSpy).toHaveBeenCalledTimes(1);
+
+      // Next status check flushes the pending unenroll once the keyring is unlocked
+      // and clears the local biometric unlock preference.
+      requestSpy.mockResolvedValueOnce({
+        kind: "status",
+        available: true,
+        enrolled: false,
+        persistent: true,
+        keyringLocked: false,
+      });
+      await expect(standaloneService.getBiometricsStatusForUser(userId)).resolves.toBe(
+        BiometricsStatus.UnlockNeeded,
+      );
+      expect(unenrollSpy).toHaveBeenCalledTimes(2);
+      expect(biometricStateService.setBiometricUnlockEnabled).toHaveBeenCalledWith(false, userId);
+    });
+
+    it("does not restore a vault key if revocation completes during provisionStandaloneUnlockKey", async () => {
+      let enabled = true;
+      biometricStateService.biometricUnlockEnabled$.mockImplementation(() => of(enabled));
+      biometricStateService.setBiometricUnlockEnabled.mockImplementation(async (val) => {
+        enabled = val;
+      });
+      const unenrollSpy = jest
+        .spyOn(StandaloneLinuxBiometrics.prototype, "unenroll")
+        .mockResolvedValueOnce({ kind: "rejected", reason: "keyring_locked", persistent: true })
+        .mockResolvedValueOnce({ kind: "ok", persistent: true });
+
+      // Queue a pending deletion first (simulates logout/disable against locked keyring).
+      await standaloneService.deleteBiometricUnlockKeyForUser(userId);
+      // Provisioning flushes the pending deletion, which disables the preference before provide.
+      await expect(standaloneService.provisionStandaloneUnlockKey(userId, userKey)).resolves.toBe(
+        false,
+      );
+      expect(unenrollSpy).toHaveBeenCalledTimes(2);
+      expect(requestSpy).not.toHaveBeenCalled();
+
+      // If revocation arrives while provide is in flight, provision revokes the newly written key.
+      enabled = true;
+      unenrollSpy.mockResolvedValueOnce({ kind: "ok", persistent: true });
+      requestSpy.mockImplementationOnce(async () => {
+        enabled = false;
+        return { kind: "ok", persistent: true };
+      });
+      await expect(standaloneService.provisionStandaloneUnlockKey(userId, userKey)).resolves.toBe(
+        false,
+      );
+      expect(unenrollSpy).toHaveBeenLastCalledWith(userId);
+    });
+
+    it("records durable cleanup intent before sending provide during enrollment", async () => {
+      let pendingDuringProvide = false;
+      requestSpy
+        .mockResolvedValueOnce({ kind: "ok", persistent: true })
+        .mockImplementationOnce(async () => {
+          pendingDuringProvide = await standaloneService["isPendingUnenroll"](userId);
+          return { kind: "ok", persistent: true };
+        });
+
+      await expect(
+        standaloneService.changeStandaloneEnrollment(userId, true, async () => userKey),
+      ).resolves.toEqual({ ok: true });
+      expect(pendingDuringProvide).toBe(true);
+      await expect(standaloneService["isPendingUnenroll"](userId)).resolves.toBe(false);
+    });
+
+    it("cleans up uncertain provide failures and skips cleanup on pre-write rejections", async () => {
+      const unenrollSpy = jest
+        .spyOn(StandaloneLinuxBiometrics.prototype, "unenroll")
+        .mockResolvedValue({ kind: "ok", persistent: true });
+
+      // Pre-write rejection: no unenroll needed.
+      requestSpy
+        .mockResolvedValueOnce({ kind: "ok", persistent: true })
+        .mockResolvedValueOnce({ kind: "rejected", reason: "keyring_locked", persistent: true });
+      await expect(
+        standaloneService.changeStandaloneEnrollment(userId, true, async () => userKey),
+      ).resolves.toEqual({ ok: false, reason: "keyring_locked" });
+      expect(unenrollSpy).not.toHaveBeenCalled();
+
+      // Uncertain failure (disconnect/timeout): must clean up.
+      requestSpy
+        .mockResolvedValueOnce({ kind: "ok", persistent: true })
+        .mockResolvedValueOnce(null);
+      await expect(
+        standaloneService.changeStandaloneEnrollment(userId, true, async () => userKey),
+      ).resolves.toEqual({ ok: false, reason: "unavailable" });
+      expect(unenrollSpy).toHaveBeenCalledWith(userId);
+    });
+
+    it("surfaces denied and keyring_locked reasons when changing enrollment", async () => {
+      requestSpy.mockResolvedValueOnce({ kind: "rejected", reason: "denied" });
+      await expect(
+        standaloneService.changeStandaloneEnrollment(userId, true, async () => userKey),
+      ).resolves.toEqual({ ok: false, reason: "denied" });
+
+      requestSpy
+        .mockResolvedValueOnce({ kind: "ok" })
+        .mockResolvedValueOnce({ kind: "rejected", reason: "keyring_locked" });
+      await expect(
+        standaloneService.changeStandaloneEnrollment(userId, true, async () => userKey),
+      ).resolves.toEqual({ ok: false, reason: "keyring_locked" });
+    });
   });
 });

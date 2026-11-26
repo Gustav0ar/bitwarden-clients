@@ -1,3 +1,4 @@
+import { UserId } from "../../types/guid";
 import { VerificationType } from "../enums/verification-type";
 import { MasterPasswordPolicyResponse } from "../models/response/master-password-policy.response";
 
@@ -8,7 +9,7 @@ export type MasterPasswordVerification = {
   secret: string;
 };
 export type PinVerification = { type: VerificationType.PIN; secret: string };
-export type BiometricsVerification = { type: VerificationType.Biometrics };
+export type BiometricsVerification = { type: VerificationType.Biometrics; userId?: UserId };
 
 export type VerificationWithSecret = OtpVerification | MasterPasswordVerification | PinVerification;
 export type VerificationWithoutSecret = BiometricsVerification;

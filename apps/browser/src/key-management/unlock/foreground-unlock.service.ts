@@ -1,6 +1,12 @@
 import { UserId } from "@bitwarden/common/types/guid";
 import { CrossContextUnlockService } from "@bitwarden/unlock";
 
+import { BrowserApi } from "../../platform/browser/browser-api";
+import {
+  standaloneLinuxBiometrics,
+  unlockWithStandaloneBiometrics,
+} from "../biometrics/standalone-linux-biometrics";
+
 import { BACKGROUND_UNLOCK_COMPLETED, FOREGROUND_UNLOCK_COMPLETED } from "./unlock-messages";
 
 /**
@@ -22,6 +28,16 @@ export class ForegroundUnlockService extends CrossContextUnlockService {
    * on-unlock actions twice for the one unlock.
    */
   override async unlockWithBiometrics(userId: UserId): Promise<void> {
+    if (standaloneLinuxBiometrics) {
+      const reply = await BrowserApi.sendMessageWithResponse<{ result?: boolean }>(
+        unlockWithStandaloneBiometrics,
+        { userId },
+      );
+      if (reply?.result !== true) {
+        throw new Error("Failed to unlock with biometrics");
+      }
+      return;
+    }
     const userKey = await this.biometricsService.unlockWithBiometricsForUser(userId);
     if (!userKey) {
       throw new Error("Failed to unlock with biometrics");

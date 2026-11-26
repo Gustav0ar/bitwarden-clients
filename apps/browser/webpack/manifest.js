@@ -26,6 +26,16 @@ function transform(browser) {
 
     manifest = transformPrefixes(manifest, browser);
     manifest = transformChannel(manifest);
+    if (
+      browser === "chrome" &&
+      manifest.manifest_version === 3 &&
+      process.env.BW_STANDALONE_LINUX_BIOMETRICS === "true"
+    ) {
+      manifest.optional_permissions = manifest.optional_permissions.filter(
+        (permission) => permission !== "nativeMessaging",
+      );
+      manifest.permissions.push("nativeMessaging");
+    }
 
     return JSON.stringify(manifest, null, 2);
   };

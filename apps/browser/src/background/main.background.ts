@@ -872,6 +872,7 @@ export default class MainBackground {
       () => this.vaultTimeoutSettingsService,
       () => this.ipcService,
       this.platformUtilsService,
+      this.globalStateProvider,
     );
     // Temporary dependency cycle workaround, until browser biometrics is replaced by shared unlock
     this.biometricsService = browserBiometricsService;
@@ -1551,6 +1552,7 @@ export default class MainBackground {
       this.logService,
       this.authService,
       this.taskSchedulerService,
+      this.biometricsService,
     );
 
     // Background
@@ -2105,6 +2107,7 @@ export default class MainBackground {
       this.cipherService.clear(userBeingLoggedOut),
       this.folderService.clear(userBeingLoggedOut),
       this.biometricStateService.logout(userBeingLoggedOut),
+      this.biometricsService.deleteBiometricUnlockKeyForUser(userBeingLoggedOut),
       this.popupViewCacheBackgroundService.clearState(),
       this.pinService.logout(userBeingLoggedOut),
       /* We intentionally do not clear:

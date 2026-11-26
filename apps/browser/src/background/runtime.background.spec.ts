@@ -2,6 +2,7 @@ import { mock, MockProxy } from "jest-mock-extended";
 import { BehaviorSubject, of } from "rxjs";
 
 import { AccountService } from "@bitwarden/common/auth/abstractions/account.service";
+import { AuthenticationStatus } from "@bitwarden/common/auth/enums/authentication-status";
 import { LogoutReason } from "@bitwarden/common/auth/logout";
 import { ExtensionCommand } from "@bitwarden/common/autofill/constants";
 import { DomainSettingsService } from "@bitwarden/common/autofill/services/domain-settings.service";
@@ -13,11 +14,14 @@ import {
 import { LogService } from "@bitwarden/common/platform/abstractions/log.service";
 import { MessagingService } from "@bitwarden/common/platform/abstractions/messaging.service";
 import { Message, IntraprocessMessageSender } from "@bitwarden/common/platform/messaging";
+import { makeSymmetricCryptoKey, mockAccountServiceWith } from "@bitwarden/common/spec";
 import { UserId } from "@bitwarden/common/types/guid";
+import { UserKey } from "@bitwarden/common/types/key";
 import { CipherService } from "@bitwarden/common/vault/abstractions/cipher.service";
 import { CipherType } from "@bitwarden/common/vault/enums";
 import { VaultMessages } from "@bitwarden/common/vault/enums/vault-messages.enum";
 import { CipherView } from "@bitwarden/common/vault/models/view/cipher.view";
+import { BiometricsCommands, BiometricsStatus } from "@bitwarden/key-management";
 
 // FIXME (PM-22628): Popup imports are forbidden in background
 // eslint-disable-next-line no-restricted-imports
@@ -42,6 +46,11 @@ import { AutofillLifecycleService } from "../autofill/services/abstractions/auto
 import { AutofillService, PageDetail } from "../autofill/services/abstractions/autofill.service";
 import { createChromeTabMock } from "../autofill/spec/autofill-mocks";
 import { crossContextBoundary, tagAsExternalMessage } from "../autofill/spec/testing-utils";
+import {
+  refreshStandaloneBiometrics,
+  setStandaloneBiometrics,
+  unlockWithStandaloneBiometrics,
+} from "../key-management/biometrics/standalone-linux-biometrics";
 import { BrowserApi } from "../platform/browser/browser-api";
 import BrowserPopupUtils from "../platform/browser/browser-popup-utils";
 import { BrowserEnvironmentService } from "../platform/services/browser-environment.service";
@@ -51,6 +60,14 @@ import MainBackground from "./main.background";
 import RuntimeBackground from "./runtime.background";
 
 jest.mock("../auth/popup/utils/auth-popout-window");
+let mockStandaloneBiometricsEnabled = false;
+jest.mock("../key-management/biometrics/standalone-linux-biometrics", () =>
+  Object.defineProperty(
+    { ...jest.requireActual("../key-management/biometrics/standalone-linux-biometrics") },
+    "standaloneLinuxBiometrics",
+    { get: () => mockStandaloneBiometricsEnabled },
+  ),
+);
 
 type RuntimeBackgroundOverrides = {
   main?: MockProxy<MainBackground>;
@@ -103,6 +120,142 @@ function createRuntimeBackground({
     fillAssistEventReceiver,
   );
 }
+
+describe("RuntimeBackground standalone biometric unlock", () => {
+  const userId = "00000000-0000-4000-8000-000000000001" as UserId;
+  const command = { command: unlockWithStandaloneBiometrics, userId };
+  const authService = mock<MainBackground["authService"]>();
+  const biometricsService = mock<MainBackground["biometricsService"]>();
+  const keyService = mock<MainBackground["keyService"]>();
+  let background: RuntimeBackground;
+
+  beforeEach(() => {
+    mockStandaloneBiometricsEnabled = true;
+    Object.defineProperty(chrome.runtime, "onInstalled", {
+      configurable: true,
+      writable: true,
+      value: mock<typeof chrome.runtime.onInstalled>(),
+    });
+    jest.spyOn(BrowserApi, "getRuntimeURL").mockReturnValue("chrome-extension://abc/");
+    authService.getAuthStatus.mockResolvedValue(AuthenticationStatus.Locked);
+    const main = mock<MainBackground>();
+    main.authService = authService;
+    main.biometricsService = biometricsService;
+    main.keyService = keyService;
+    const accountService = mock<AccountService>();
+    accountService.activeAccount$ = mockAccountServiceWith(userId).activeAccount$;
+    background = createRuntimeBackground({ main, accountService });
+  });
+
+  afterEach(() => {
+    mockStandaloneBiometricsEnabled = false;
+    jest.clearAllMocks();
+    jest.restoreAllMocks();
+  });
+
+  it("rejects content scripts and mismatched accounts before calling the host", async () => {
+    await expect(
+      background.processMessageWithSender(command, { origin: "https://example.com" }),
+    ).resolves.toBe(false);
+    await expect(
+      background.processMessageWithSender(
+        { ...command, userId: "00000000-0000-4000-8000-000000000002" },
+        { origin: "chrome-extension://abc" },
+      ),
+    ).resolves.toBe(false);
+    expect(biometricsService.unlockWithBiometricsForUser).not.toHaveBeenCalled();
+  });
+
+  it("returns only success to the extension page", async () => {
+    biometricsService.unlockWithBiometricsForUser.mockResolvedValue(
+      makeSymmetricCryptoKey<UserKey>(),
+    );
+
+    await expect(
+      background.processMessageWithSender(command, { origin: "chrome-extension://abc" }),
+    ).resolves.toBe(true);
+    expect(biometricsService.unlockWithBiometricsForUser).toHaveBeenCalledWith(
+      userId,
+      expect.any(Function),
+    );
+  });
+
+  it("provisions biometrics when a foreground unlock reaches background state", async () => {
+    const status = new BehaviorSubject(AuthenticationStatus.Locked);
+    authService.authStatusFor$.mockReturnValue(status);
+    authService.getAuthStatus.mockImplementation(async () => status.value);
+    const key = makeSymmetricCryptoKey<UserKey>();
+    keyService.userKey$.mockReturnValue(of(key));
+    biometricsService.provisionStandaloneUnlockKey.mockResolvedValue(true);
+
+    const reply = background.processMessageWithSender(
+      { command: refreshStandaloneBiometrics, userId },
+      { origin: "chrome-extension://abc" },
+    );
+    await new Promise(process.nextTick);
+    expect(biometricsService.provisionStandaloneUnlockKey).not.toHaveBeenCalled();
+
+    status.next(AuthenticationStatus.Unlocked);
+
+    await expect(reply).resolves.toBe(true);
+    expect(biometricsService.provisionStandaloneUnlockKey).toHaveBeenCalledWith(userId, key);
+  });
+
+  it("delegates GetBiometricsStatus to per-user standalone enrollment status", async () => {
+    biometricsService.getBiometricsStatusForUser.mockResolvedValueOnce(
+      BiometricsStatus.UnlockNeeded,
+    );
+
+    await expect(
+      background.processMessageWithSender(
+        { command: BiometricsCommands.GetBiometricsStatus, userId },
+        { origin: "chrome-extension://abc" },
+      ),
+    ).resolves.toBe(BiometricsStatus.UnlockNeeded);
+    expect(biometricsService.getBiometricsStatusForUser).toHaveBeenCalledWith(userId);
+    expect(biometricsService.getBiometricsStatus).not.toHaveBeenCalled();
+  });
+
+  it("rechecks active enrollment status before and after AuthenticateWithBiometrics in standalone mode", async () => {
+    biometricsService.getBiometricsStatusForUser.mockResolvedValueOnce(
+      BiometricsStatus.UnlockNeeded,
+    );
+    await expect(
+      background.processMessageWithSender(
+        { command: BiometricsCommands.AuthenticateWithBiometrics, userId },
+        { origin: "chrome-extension://abc" },
+      ),
+    ).resolves.toBe(false);
+    expect(biometricsService.authenticateWithBiometrics).not.toHaveBeenCalled();
+
+    // Enrolled before prompt, revoked while Polkit prompt was open.
+    biometricsService.getBiometricsStatusForUser
+      .mockResolvedValueOnce(BiometricsStatus.Available)
+      .mockResolvedValueOnce(BiometricsStatus.UnlockNeeded);
+    biometricsService.authenticateWithBiometrics.mockResolvedValueOnce(true);
+    await expect(
+      background.processMessageWithSender(
+        { command: BiometricsCommands.AuthenticateWithBiometrics, userId },
+        { origin: "chrome-extension://abc" },
+      ),
+    ).resolves.toBe(false);
+  });
+
+  it("returns structured failure reasons from setStandaloneBiometrics", async () => {
+    authService.getAuthStatus.mockResolvedValue(AuthenticationStatus.Unlocked);
+    biometricsService.changeStandaloneEnrollment.mockResolvedValue({
+      ok: false,
+      reason: "denied",
+    });
+
+    await expect(
+      background.processMessageWithSender(
+        { command: setStandaloneBiometrics, userId, enabled: true },
+        { origin: "chrome-extension://abc" },
+      ),
+    ).resolves.toEqual({ ok: false, reason: "denied" });
+  });
+});
 
 // The popup round-trips its collect and fill through the background, and
 // collectPageDetailsResponse is not routed to the orchestrator (it sends its own collects and

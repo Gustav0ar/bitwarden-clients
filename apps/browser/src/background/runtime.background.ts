@@ -1,8 +1,9 @@
 // FIXME: Update this file to be type safe and remove this and next line
 // @ts-strict-ignore
-import { firstValueFrom, map, mergeMap } from "rxjs";
+import { filter, firstValueFrom, map, mergeMap, of, timeout } from "rxjs";
 
 import { AccountService } from "@bitwarden/common/auth/abstractions/account.service";
+import { AuthenticationStatus } from "@bitwarden/common/auth/enums/authentication-status";
 import { AutofillOverlayVisibility, ExtensionCommand } from "@bitwarden/common/autofill/constants";
 import { AutofillSettingsServiceAbstraction } from "@bitwarden/common/autofill/services/autofill-settings.service";
 import { BillingAccountProfileStateService } from "@bitwarden/common/billing/abstractions/account/billing-account-profile-state.service";
@@ -17,7 +18,7 @@ import {
 import { Utils } from "@bitwarden/common/platform/misc/utils";
 import { CipherType } from "@bitwarden/common/vault/enums";
 import { VaultMessages } from "@bitwarden/common/vault/enums/vault-messages.enum";
-import { BiometricsCommands } from "@bitwarden/key-management";
+import { BiometricsCommands, BiometricsStatus } from "@bitwarden/key-management";
 import { LockService, LockSource } from "@bitwarden/unlock";
 
 // FIXME (PM-22628): Popup imports are forbidden in background
@@ -47,6 +48,12 @@ import { AutofillService } from "../autofill/services/abstractions/autofill.serv
 import { FORCE_TARGETING_RULES_UPDATE_COMMAND } from "../autofill/services/targeting-rules-data.service";
 import { AUTOFILL_DENIED } from "../autofill/types/fill-result";
 import { getSubFrameUrlVariations } from "../autofill/utils/url-variations";
+import {
+  refreshStandaloneBiometrics,
+  setStandaloneBiometrics,
+  standaloneLinuxBiometrics,
+  unlockWithStandaloneBiometrics,
+} from "../key-management/biometrics/standalone-linux-biometrics";
 import { BrowserApi } from "../platform/browser/browser-api";
 import BrowserPopupUtils from "../platform/browser/browser-popup-utils";
 import { BrowserEnvironmentService } from "../platform/services/browser-environment.service";
@@ -56,6 +63,8 @@ import { isValidVaultReferrer } from "../platform/utils/valid-vault-referrer";
 import { getWebExtSender } from "../platform/utils/web-ext-sender";
 
 import MainBackground from "./main.background";
+
+const BIOMETRIC_UNLOCK_STATE_TIMEOUT_MS = 2_000;
 
 export default class RuntimeBackground {
   private onInstalledReason: string = null;
@@ -117,6 +126,9 @@ export default class RuntimeBackground {
         BiometricsCommands.UnlockWithBiometricsForUser,
         BiometricsCommands.GetBiometricsStatusForUser,
         BiometricsCommands.CanEnableBiometricUnlock,
+        setStandaloneBiometrics,
+        refreshStandaloneBiometrics,
+        unlockWithStandaloneBiometrics,
         "getUserPremiumStatus",
         "getUrlAutofillTargetingRules",
         "collectPageDetailsForPopup",
@@ -249,13 +261,106 @@ export default class RuntimeBackground {
         break;
       }
       case BiometricsCommands.AuthenticateWithBiometrics: {
+        if (standaloneLinuxBiometrics) {
+          if (!BrowserApi.senderIsInternal(sender)) {
+            return false;
+          }
+          const activeUserId = () =>
+            firstValueFrom(this.accountService.activeAccount$.pipe(map((account) => account?.id)));
+          const userId = await activeUserId();
+          const canAuthenticate = async () =>
+            userId != null &&
+            msg.userId === userId &&
+            (await activeUserId()) === userId &&
+            (await this.main.biometricsService.getBiometricsStatusForUser(userId)) ===
+              BiometricsStatus.Available;
+          if (!(await canAuthenticate())) {
+            return false;
+          }
+          const verified = await this.main.biometricsService.authenticateWithBiometrics();
+          return verified && (await canAuthenticate());
+        }
         return await this.main.biometricsService.authenticateWithBiometrics();
       }
       case BiometricsCommands.GetBiometricsStatus: {
+        if (standaloneLinuxBiometrics) {
+          if (!BrowserApi.senderIsInternal(sender)) {
+            return BiometricsStatus.NotEnabledLocally;
+          }
+          const userId = await firstValueFrom(
+            this.accountService.activeAccount$.pipe(map((account) => account?.id)),
+          );
+          if (!userId || (msg.userId != null && msg.userId !== userId)) {
+            return BiometricsStatus.NotEnabledLocally;
+          }
+          return await this.main.biometricsService.getBiometricsStatusForUser(userId);
+        }
         return await this.main.biometricsService.getBiometricsStatus();
       }
       case BiometricsCommands.UnlockWithBiometricsForUser: {
+        if (standaloneLinuxBiometrics) {
+          return null;
+        }
         return await this.main.biometricsService.unlockWithBiometricsForUser(msg.userId);
+      }
+      case setStandaloneBiometrics:
+      case refreshStandaloneBiometrics:
+      case unlockWithStandaloneBiometrics: {
+        const isEnrollmentChange = msg.command === setStandaloneBiometrics;
+        const rejectGuard = () =>
+          isEnrollmentChange ? ({ ok: false, reason: "unavailable" } as const) : false;
+        if (!standaloneLinuxBiometrics || !BrowserApi.senderIsInternal(sender)) {
+          return rejectGuard();
+        }
+        const activeUserId = () =>
+          firstValueFrom(this.accountService.activeAccount$.pipe(map((account) => account?.id)));
+        const userId = await activeUserId();
+        if (!userId || msg.userId !== userId) {
+          return rejectGuard();
+        }
+        const hasState = async (status: AuthenticationStatus) =>
+          (await this.main.authService.getAuthStatus(userId)) === status &&
+          (await activeUserId()) === userId;
+        if (msg.command === unlockWithStandaloneBiometrics) {
+          const canUnlock = () => hasState(AuthenticationStatus.Locked);
+          return (
+            (await canUnlock()) &&
+            (await this.main.biometricsService.unlockWithBiometricsForUser(userId, canUnlock)) !==
+              null
+          );
+        }
+        const currentKey = async () =>
+          (await hasState(AuthenticationStatus.Unlocked))
+            ? await firstValueFrom(this.main.keyService.userKey$(userId))
+            : null;
+        if (msg.command === refreshStandaloneBiometrics) {
+          // The popup can finish unlocking before the background observes its key update.
+          const status = await firstValueFrom(
+            this.main.authService.authStatusFor$(userId).pipe(
+              filter((state) => state !== AuthenticationStatus.Locked),
+              timeout({
+                first: BIOMETRIC_UNLOCK_STATE_TIMEOUT_MS,
+                with: () => of(AuthenticationStatus.Locked),
+              }),
+            ),
+          );
+          if (status !== AuthenticationStatus.Unlocked) {
+            return false;
+          }
+          const key = await currentKey();
+          return (
+            key != null &&
+            (await this.main.biometricsService.provisionStandaloneUnlockKey(userId, key))
+          );
+        }
+        if (typeof msg.enabled !== "boolean" || !(await hasState(AuthenticationStatus.Unlocked))) {
+          return { ok: false, reason: "unavailable" } as const;
+        }
+        return await this.main.biometricsService.changeStandaloneEnrollment(
+          userId,
+          msg.enabled,
+          currentKey,
+        );
       }
       case BiometricsCommands.GetBiometricsStatusForUser: {
         return await this.main.biometricsService.getBiometricsStatusForUser(msg.userId);

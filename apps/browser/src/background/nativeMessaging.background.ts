@@ -13,6 +13,7 @@ import {
   SymmetricCryptoKey,
 } from "@bitwarden/legacy-crypto";
 
+import { standaloneLinuxBiometrics } from "../key-management/biometrics/standalone-linux-biometrics";
 import { BrowserApi } from "../platform/browser/browser-api";
 
 const MessageValidTimeout = 10 * 1000;
@@ -93,7 +94,9 @@ export class NativeMessagingBackground {
   ) {
     // Always try to keep a connection to the Bitwarden Desktop app alive so that there is no wait
     // when biometrics are used. `connect` is a no-op when the native messaging permission is missing.
-    this.startConnecting();
+    if (!standaloneLinuxBiometrics) {
+      this.startConnecting();
+    }
   }
 
   async connect() {

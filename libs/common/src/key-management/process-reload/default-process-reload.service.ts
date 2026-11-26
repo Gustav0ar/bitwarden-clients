@@ -34,9 +34,9 @@ export class DefaultProcessReloadService implements ProcessReloadServiceAbstract
       return;
     }
 
-    if (await this.isAnyPinInAfuMode()) {
+    if (await this.hasAnyAfterFirstUnlockMethod()) {
       this.logService.info(
-        "[Process Reload Service] Ephemeral pin active, preventing process reload",
+        "[Process Reload Service] Ephemeral unlock method active, preventing process reload",
       );
       return;
     }
@@ -59,18 +59,20 @@ export class DefaultProcessReloadService implements ProcessReloadServiceAbstract
   }
 
   /**
-   * An ephemeral (after-first-unlock) pin envelope lives in memory and cannot survive a
-   * process reload, so any account holding one blocks it, not just the active account.
+   * An after-first-unlock method can depend on memory owned by the current process.
    */
-  private async isAnyPinInAfuMode(): Promise<boolean> {
+  protected async hasAfterFirstUnlockMethod(userId: UserId): Promise<boolean> {
+    return (
+      (await this.pinService.getPinLockType(userId)) === "AfterFirstUnlock" &&
+      (await this.pinService.isPinDecryptionAvailable(userId))
+    );
+  }
+
+  private async hasAnyAfterFirstUnlockMethod(): Promise<boolean> {
     const accounts = await firstValueFrom(this.accountService.accounts$);
 
     for (const userId of Object.keys(accounts ?? {}) as UserId[]) {
-      if ((await this.pinService.getPinLockType(userId)) !== "AfterFirstUnlock") {
-        continue;
-      }
-
-      if (await this.pinService.isPinDecryptionAvailable(userId)) {
+      if (await this.hasAfterFirstUnlockMethod(userId)) {
         return true;
       }
     }
