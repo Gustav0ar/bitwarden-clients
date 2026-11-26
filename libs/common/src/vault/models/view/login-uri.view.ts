@@ -9,6 +9,56 @@ import { SafeUrls, UrlType } from "../../../platform/misc/safe-urls";
 import { Utils } from "../../../platform/misc/utils";
 import { LoginUri } from "../domain/login-uri";
 
+/**
+ * Ranks how specifically a saved URI matched a target URL so URL filtering can prefer
+ * exact host matches over broader base-domain fallbacks.
+ */
+export const UriMatchSpecificity = {
+  None: 0,
+  Domain: 1,
+  Hostname: 2,
+  Host: 3,
+} as const;
+
+export type UriMatchSpecificityLevel =
+  (typeof UriMatchSpecificity)[keyof typeof UriMatchSpecificity];
+
+/**
+ * Extracts normalized lowercase `{ host, hostname }` for specificity comparisons, treating
+ * `www.<domain>` and `<domain>` as the same host and preserving non-default ports.
+ */
+function parseNormalizedHostParts(uriString: string): { host: string; hostname: string } | null {
+  if (Utils.isNullOrWhitespace(uriString)) {
+    return null;
+  }
+
+  const trimmed = uriString.trim();
+  // `Utils.getUrl` requires a scheme or a dot, so bare `localhost[:port]` needs a scheme first.
+  const withScheme =
+    !trimmed.includes("://") && /^localhost(?::\d+)?(?:[/?#]|$)/i.test(trimmed)
+      ? `http://${trimmed}`
+      : trimmed;
+
+  const parsed = Utils.getUrl(withScheme);
+  if (!parsed || !parsed.hostname) {
+    return null;
+  }
+
+  let hostname = parsed.hostname.toLowerCase().replace(/\.+$/, "");
+  const domain = Utils.getDomain(withScheme);
+  if (domain) {
+    const normalizedDomain =
+      Utils.getUrl(`http://${domain}`)?.hostname.toLowerCase().replace(/\.+$/, "") ??
+      domain.toLowerCase();
+    if (hostname === `www.${normalizedDomain}`) {
+      hostname = normalizedDomain;
+    }
+  }
+
+  const host = parsed.port ? `${hostname}:${parsed.port}` : hostname;
+  return { host, hostname };
+}
+
 export class LoginUriView implements View {
   match?: UriMatchStrategySetting;
 
@@ -147,8 +197,28 @@ export class LoginUriView implements View {
     /** When present, will override the match strategy for the cipher if it is `Never` with `Domain` */
     overrideNeverMatchStrategy?: true,
   ): boolean {
+    return (
+      this.getMatchSpecificity(
+        targetUri,
+        equivalentDomains,
+        defaultUriMatch,
+        overrideNeverMatchStrategy,
+      ) !== UriMatchSpecificity.None
+    );
+  }
+
+  /**
+   * Matches this URI against `targetUri` and returns how specifically it matched so callers
+   * can prefer host-level matches over sibling-subdomain base-domain matches.
+   */
+  getMatchSpecificity(
+    targetUri: string,
+    equivalentDomains: Set<string>,
+    defaultUriMatch?: UriMatchStrategySetting,
+    overrideNeverMatchStrategy?: true,
+  ): UriMatchSpecificityLevel {
     if (!this.uri || !targetUri) {
-      return false;
+      return UriMatchSpecificity.None;
     }
 
     let matchType = this.match ?? defaultUriMatch;
@@ -164,33 +234,58 @@ export class LoginUriView implements View {
     const matchDomains = equivalentDomains.add(targetDomain);
 
     switch (matchType) {
-      case UriMatchStrategy.Domain:
-        return this.matchesDomain(targetUri, matchDomains);
+      case UriMatchStrategy.Domain: {
+        if (!this.matchesDomain(targetUri, matchDomains)) {
+          return UriMatchSpecificity.None;
+        }
+        // Respect an explicit per-URI Base Domain widening override when the global default is stricter.
+        if (
+          this.match === UriMatchStrategy.Domain &&
+          defaultUriMatch != null &&
+          defaultUriMatch !== UriMatchStrategy.Domain &&
+          defaultUriMatch !== UriMatchStrategy.Never
+        ) {
+          return UriMatchSpecificity.Host;
+        }
+        const targetParts = parseNormalizedHostParts(targetUri);
+        const uriParts = parseNormalizedHostParts(this.uri);
+        if (targetParts && uriParts) {
+          if (targetParts.host === uriParts.host) {
+            return UriMatchSpecificity.Host;
+          }
+          if (targetParts.hostname === uriParts.hostname) {
+            return UriMatchSpecificity.Hostname;
+          }
+        }
+        return UriMatchSpecificity.Domain;
+      }
       case UriMatchStrategy.Host: {
         const urlHost = Utils.getHost(targetUri);
-        return urlHost != null && urlHost === Utils.getHost(this.uri);
+        return urlHost != null && urlHost === Utils.getHost(this.uri)
+          ? UriMatchSpecificity.Host
+          : UriMatchSpecificity.None;
       }
       case UriMatchStrategy.Exact:
-        return targetUri === this.uri;
+        return targetUri === this.uri ? UriMatchSpecificity.Host : UriMatchSpecificity.None;
       case UriMatchStrategy.StartsWith:
-        return targetUri.startsWith(this.uri);
+        return targetUri.startsWith(this.uri) ? UriMatchSpecificity.Host : UriMatchSpecificity.None;
       case UriMatchStrategy.RegularExpression:
         try {
           const regex = new RegExp(this.uri, "i");
-          return regex.test(targetUri);
+          return regex.test(targetUri) ? UriMatchSpecificity.Host : UriMatchSpecificity.None;
           // FIXME: Remove when updating file. Eslint update
           // eslint-disable-next-line @typescript-eslint/no-unused-vars
         } catch (e) {
           // Invalid regex
-          return false;
+          return UriMatchSpecificity.None;
         }
       case UriMatchStrategy.Never:
-        return false;
+        return UriMatchSpecificity.None;
       default:
         break;
     }
 
-    return false;
+    return UriMatchSpecificity.None;
   }
 
   private matchesDomain(targetUri: string, matchDomains: Set<string>) {

@@ -11,7 +11,7 @@ import { BankAccountView } from "../models/view/bank-account.view";
 import { CipherView } from "../models/view/cipher.view";
 import { Fido2CredentialView } from "../models/view/fido2-credential.view";
 import { IdentityView } from "../models/view/identity.view";
-import { LoginUriView } from "../models/view/login-uri.view";
+import { LoginUriView, UriMatchSpecificity } from "../models/view/login-uri.view";
 import { LoginView } from "../models/view/login.view";
 
 import { CipherViewLikeUtils } from "./cipher-view-like-utils";
@@ -632,6 +632,43 @@ describe("CipherViewLikeUtils", () => {
           CipherViewLikeUtils.matchesUri(cipherListView, "https://another.com", emptySet),
         ).toBe(false);
       });
+    });
+
+    it("computes the highest matching URI specificity and ignores non-matching Never URIs", () => {
+      const cipherView = createCipherView(CipherType.Login);
+      cipherView.login = new LoginView();
+      const neverExact = new LoginUriView();
+      neverExact.uri = "media.local.example.test";
+      neverExact.match = UriMatchStrategy.Never;
+      const sibling = new LoginUriView();
+      sibling.uri = "expenses.example.test";
+      cipherView.login.uris = [neverExact, sibling];
+
+      expect(
+        CipherViewLikeUtils.getUriMatchSpecificity(
+          cipherView,
+          "https://media.local.example.test",
+          emptySet,
+          UriMatchStrategy.Domain,
+        ),
+      ).toBe(UriMatchSpecificity.Domain);
+
+      const listView = {
+        type: {
+          login: {
+            uris: [{ uri: "expenses.example.test" }, { uri: "media.local.example.test" }],
+          },
+        },
+      } as CipherListView;
+
+      expect(
+        CipherViewLikeUtils.getUriMatchSpecificity(
+          listView,
+          "https://media.local.example.test",
+          emptySet,
+          UriMatchStrategy.Domain,
+        ),
+      ).toBe(UriMatchSpecificity.Host);
     });
   });
 

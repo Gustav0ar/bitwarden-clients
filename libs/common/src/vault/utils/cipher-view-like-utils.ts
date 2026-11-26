@@ -17,7 +17,11 @@ import { Cipher } from "../models/domain/cipher";
 import { BankAccountView } from "../models/view/bank-account.view";
 import { CardView } from "../models/view/card.view";
 import { CipherView } from "../models/view/cipher.view";
-import { LoginUriView } from "../models/view/login-uri.view";
+import {
+  LoginUriView,
+  UriMatchSpecificity,
+  UriMatchSpecificityLevel,
+} from "../models/view/login-uri.view";
 import { LoginView } from "../models/view/login.view";
 
 /**
@@ -314,6 +318,62 @@ export class CipherViewLikeUtils {
     return loginUriViews.some((uriView) =>
       uriView.matchesUri(targetUri, equivalentDomains, defaultUriMatch, overrideNeverMatchStrategy),
     );
+  };
+
+  /**
+   * Returns the highest URI match specificity for a login cipher (`CipherView` or `CipherListView`),
+   * or `UriMatchSpecificity.None` when the cipher is not a login or does not match `targetUri`.
+   */
+  static getUriMatchSpecificity = (
+    cipher: CipherViewLike,
+    targetUri: string,
+    equivalentDomains: Set<string>,
+    defaultUriMatch: UriMatchStrategySetting = UriMatchStrategy.Domain,
+    overrideNeverMatchStrategy?: true,
+  ): UriMatchSpecificityLevel => {
+    if (CipherViewLikeUtils.getType(cipher) !== CipherType.Login) {
+      return UriMatchSpecificity.None;
+    }
+
+    if (
+      !this.isCipherListView(cipher) &&
+      typeof cipher.login?.getUriMatchSpecificity === "function"
+    ) {
+      return cipher.login.getUriMatchSpecificity(
+        targetUri,
+        equivalentDomains,
+        defaultUriMatch,
+        overrideNeverMatchStrategy,
+      );
+    }
+
+    const login = this.getLogin(cipher);
+    if (!login?.uris?.length) {
+      return UriMatchSpecificity.None;
+    }
+
+    let best: UriMatchSpecificityLevel = UriMatchSpecificity.None;
+    for (const u of login.uris) {
+      if (!u.uri) {
+        continue;
+      }
+      const view = new LoginUriView();
+      view.match = u.match ?? undefined;
+      view.uri = u.uri;
+      const specificity = view.getMatchSpecificity(
+        targetUri,
+        equivalentDomains,
+        defaultUriMatch,
+        overrideNeverMatchStrategy,
+      );
+      if (specificity > best) {
+        best = specificity;
+        if (best === UriMatchSpecificity.Host) {
+          break;
+        }
+      }
+    }
+    return best;
   };
 
   /** @returns true when the `copyField` is populated on the given cipher. */

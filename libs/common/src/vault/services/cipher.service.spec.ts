@@ -22,7 +22,7 @@ import { makeStaticByteArray, makeSymmetricCryptoKey } from "../../../spec/utils
 import { ApiService } from "../../abstractions/api.service";
 import { AutofillSettingsService } from "../../autofill/services/autofill-settings.service";
 import { DomainSettingsService } from "../../autofill/services/domain-settings.service";
-import { UriMatchStrategy } from "../../models/domain/domain-service";
+import { UriMatchStrategy, UriMatchStrategySetting } from "../../models/domain/domain-service";
 import { ConfigService } from "../../platform/abstractions/config/config.service";
 import { I18nService } from "../../platform/abstractions/i18n.service";
 import { LogService } from "../../platform/abstractions/log.service";
@@ -730,6 +730,119 @@ describe("Cipher Service", () => {
         );
 
         expect(result).toEqual([view]);
+      });
+
+      const loginWithUris = (
+        id: string,
+        uris: { uri: string; match?: UriMatchStrategySetting }[],
+      ) => {
+        const view = new CipherView();
+        view.id = id as CipherId;
+        view.type = CipherType.Login;
+        view.login = new LoginView();
+        view.login.uris = uris.map(({ uri, match }) => {
+          const u = new LoginUriView();
+          u.uri = uri;
+          u.match = match;
+          return u;
+        });
+        return view;
+      };
+
+      it("narrows to exact host matches over sibling subdomains while preserving non-login types", async () => {
+        const media = loginWithUris("media", [
+          { uri: "media.local.example.test" },
+          { uri: "192.0.2.15:8080" },
+        ]);
+        const finance = loginWithUris("finance", [{ uri: "finance.local.example.test" }]);
+        const expenses = loginWithUris("expenses", [{ uri: "expenses.example.test" }]);
+        const card = new CipherView();
+        card.id = "card" as CipherId;
+        card.type = CipherType.Card;
+
+        const result = await cipherService.filterCiphersForUrl(
+          [card, finance, media, expenses],
+          "https://media.local.example.test/",
+          [CipherType.Card],
+          UriMatchStrategy.Domain,
+        );
+
+        expect(result).toEqual([card, media]);
+      });
+
+      it("narrows by exact port on IP/localhost and by hostname when no exact port exists", async () => {
+        const media = loginWithUris("media", [
+          { uri: "media.local.example.test" },
+          { uri: "192.0.2.15:8080" },
+        ]);
+        const admin = loginWithUris("admin", [{ uri: "192.0.2.15:9000" }]);
+        const expenses = loginWithUris("expenses", [{ uri: "expenses.example.test" }]);
+
+        await expect(
+          cipherService.filterCiphersForUrl(
+            [admin, media],
+            "http://192.0.2.15:8080/",
+            undefined,
+            UriMatchStrategy.Domain,
+          ),
+        ).resolves.toEqual([media]);
+
+        await expect(
+          cipherService.filterCiphersForUrl(
+            [expenses, media],
+            "http://media.local.example.test:8080/",
+            undefined,
+            UriMatchStrategy.Domain,
+          ),
+        ).resolves.toEqual([media]);
+      });
+
+      it("falls back to base-domain matches when nothing matches the current host", async () => {
+        const bank = loginWithUris("bank", [{ uri: "https://www.bank.com" }]);
+
+        const result = await cipherService.filterCiphersForUrl(
+          [bank],
+          "https://app.bank.com/login",
+          undefined,
+          UriMatchStrategy.Domain,
+        );
+
+        expect(result).toEqual([bank]);
+      });
+
+      it("keeps both apex and www logins together while excluding sibling subdomains", async () => {
+        const apex = loginWithUris("apex", [{ uri: "https://example.com" }]);
+        const www = loginWithUris("www", [{ uri: "https://www.example.com/signin" }]);
+        const blog = loginWithUris("blog", [{ uri: "https://blog.example.com" }]);
+
+        const result = await cipherService.filterCiphersForUrl(
+          [apex, blog, www],
+          "https://www.example.com/login",
+          undefined,
+          UriMatchStrategy.Domain,
+        );
+
+        expect(result).toEqual([apex, www]);
+      });
+
+      it("narrows CipherListView items identically to CipherView items", async () => {
+        const media = {
+          id: "media",
+          type: { login: { uris: [{ uri: "media.local.example.test" }] } },
+        } as unknown as CipherListView;
+        const expenses = {
+          id: "expenses",
+          type: { login: { uris: [{ uri: "expenses.example.test" }] } },
+        } as unknown as CipherListView;
+
+        const result = await cipherService.filterCiphersForUrl(
+          [expenses, media],
+          "https://media.local.example.test",
+          undefined,
+          UriMatchStrategy.Domain,
+        );
+
+        expect(result).toEqual([media]);
       });
     });
   });

@@ -3,7 +3,7 @@ import { LoginUriView as SdkLoginUriView, UriMatchType } from "@bitwarden/sdk-in
 import { UriMatchStrategy, UriMatchStrategySetting } from "../../../models/domain/domain-service";
 import { Utils } from "../../../platform/misc/utils";
 
-import { LoginUriView } from "./login-uri.view";
+import { LoginUriView, UriMatchSpecificity } from "./login-uri.view";
 
 const testData = [
   {
@@ -314,6 +314,97 @@ describe("LoginUriView", () => {
         const uri = uriFactory(UriMatchStrategy.Never, exampleUris.standard);
         const actual = uri.matchesUri(exampleUris.standard, exampleUris.noEquivalentDomains());
         expect(actual).toBe(false);
+      });
+    });
+
+    describe("getMatchSpecificity", () => {
+      it("ranks exact host, same-hostname different port, and sibling subdomain matches", () => {
+        const exactSubdomain = uriFactory(undefined, "media.local.example.test");
+        const siblingSubdomain = uriFactory(undefined, "expenses.example.test");
+        const ipPort8080 = uriFactory(undefined, "192.0.2.15:8080");
+        const ipPort9000 = uriFactory(undefined, "192.0.2.15:9000");
+        const localhost3000 = uriFactory(undefined, "localhost:3000");
+
+        expect(
+          exactSubdomain.getMatchSpecificity(
+            "https://media.local.example.test/login",
+            exampleUris.noEquivalentDomains(),
+            UriMatchStrategy.Domain,
+          ),
+        ).toBe(UriMatchSpecificity.Host);
+
+        expect(
+          exactSubdomain.getMatchSpecificity(
+            "http://media.local.example.test:8080/",
+            exampleUris.noEquivalentDomains(),
+            UriMatchStrategy.Domain,
+          ),
+        ).toBe(UriMatchSpecificity.Hostname);
+
+        expect(
+          siblingSubdomain.getMatchSpecificity(
+            "https://media.local.example.test/login",
+            exampleUris.noEquivalentDomains(),
+            UriMatchStrategy.Domain,
+          ),
+        ).toBe(UriMatchSpecificity.Domain);
+
+        expect(
+          ipPort8080.getMatchSpecificity(
+            "http://192.0.2.15:8080/",
+            exampleUris.noEquivalentDomains(),
+            UriMatchStrategy.Domain,
+          ),
+        ).toBe(UriMatchSpecificity.Host);
+
+        expect(
+          ipPort9000.getMatchSpecificity(
+            "http://192.0.2.15:8080/",
+            exampleUris.noEquivalentDomains(),
+            UriMatchStrategy.Domain,
+          ),
+        ).toBe(UriMatchSpecificity.Hostname);
+
+        expect(
+          localhost3000.getMatchSpecificity(
+            "http://localhost:3000/app",
+            exampleUris.noEquivalentDomains(),
+            UriMatchStrategy.Domain,
+          ),
+        ).toBe(UriMatchSpecificity.Host);
+      });
+
+      it("treats www and apex hosts (including IDNs) as equivalent host matches", () => {
+        const apex = uriFactory(undefined, "https://example.com");
+        const idnWww = uriFactory(undefined, "https://www.测试.com");
+
+        expect(
+          apex.getMatchSpecificity(
+            "https://www.example.com/login",
+            exampleUris.noEquivalentDomains(),
+            UriMatchStrategy.Domain,
+          ),
+        ).toBe(UriMatchSpecificity.Host);
+
+        expect(
+          idnWww.getMatchSpecificity(
+            "https://xn--0zwm56d.com/login",
+            exampleUris.noEquivalentDomains(),
+            UriMatchStrategy.Domain,
+          ),
+        ).toBe(UriMatchSpecificity.Host);
+      });
+
+      it("respects an explicit per-URI Base Domain override when the default is Host", () => {
+        const explicitDomain = uriFactory(UriMatchStrategy.Domain, "https://example.test");
+
+        expect(
+          explicitDomain.getMatchSpecificity(
+            "https://media.local.example.test",
+            exampleUris.noEquivalentDomains(),
+            UriMatchStrategy.Host,
+          ),
+        ).toBe(UriMatchSpecificity.Host);
       });
     });
   });
