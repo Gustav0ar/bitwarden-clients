@@ -1062,28 +1062,34 @@ describe("BrowserApi", () => {
   });
 
   describe("browserAutofillSettingsOverridden", () => {
-    it("returns true if the browser autofill settings are overridden", async () => {
-      const mockFn = jest.fn<
-        void,
-        [
-          details: chrome.types.ChromeSettingGetDetails,
-          callback: (details: chrome.types.ChromeSettingGetResult<boolean>) => void,
-        ],
-        never
-      >((details, callback) => {
-        callback({
-          value: false,
-          levelOfControl: "controlled_by_this_extension",
+    it("returns true when only browser password saving is overridden", async () => {
+      const services = chrome.privacy.services;
+      const passwordSavingGet = jest
+        .spyOn(services.passwordSavingEnabled, "get")
+        .mockImplementation((_details, callback) => {
+          callback({ value: false, levelOfControl: "controlled_by_this_extension" });
         });
-      });
-      chrome.privacy.services.autofillAddressEnabled.get = mockFn as unknown as ChromeSettingsGet;
-      chrome.privacy.services.autofillCreditCardEnabled.get =
-        mockFn as unknown as ChromeSettingsGet;
-      chrome.privacy.services.passwordSavingEnabled.get = mockFn as unknown as ChromeSettingsGet;
+      const formAutofillGet = (
+        _details: chrome.types.ChromeSettingGetDetails,
+        callback: (details: chrome.types.ChromeSettingGetResult<boolean>) => void,
+      ) => {
+        callback({ value: true, levelOfControl: "controllable_by_this_extension" });
+      };
+      const addressGet = jest
+        .spyOn(services.autofillAddressEnabled, "get")
+        .mockImplementation(formAutofillGet);
+      const cardGet = jest
+        .spyOn(services.autofillCreditCardEnabled, "get")
+        .mockImplementation(formAutofillGet);
 
       const result = await BrowserApi.browserAutofillSettingsOverridden();
 
       expect(result).toBe(true);
+      expect(addressGet).not.toHaveBeenCalled();
+      expect(cardGet).not.toHaveBeenCalled();
+      passwordSavingGet.mockRestore();
+      addressGet.mockRestore();
+      cardGet.mockRestore();
     });
 
     it("returns false if the browser autofill settings are not overridden", async () => {
@@ -1168,17 +1174,13 @@ describe("BrowserApi", () => {
   });
 
   describe("updateDefaultBrowserAutofillSettings", () => {
-    it("updates the default browser autofill settings", async () => {
-      await BrowserApi.updateDefaultBrowserAutofillSettings(false);
+    it.each([false, true])("sets only browser password saving to %s", async (value) => {
+      await BrowserApi.updateDefaultBrowserAutofillSettings(value);
 
-      expect(chrome.privacy.services.autofillAddressEnabled.set).toHaveBeenCalledWith({
-        value: false,
-      });
-      expect(chrome.privacy.services.autofillCreditCardEnabled.set).toHaveBeenCalledWith({
-        value: false,
-      });
+      expect(chrome.privacy.services.autofillAddressEnabled.set).not.toHaveBeenCalled();
+      expect(chrome.privacy.services.autofillCreditCardEnabled.set).not.toHaveBeenCalled();
       expect(chrome.privacy.services.passwordSavingEnabled.set).toHaveBeenCalledWith({
-        value: false,
+        value,
       });
     });
 
@@ -1202,6 +1204,31 @@ describe("BrowserApi", () => {
       BrowserApi.isFirefox = originalIsFirefox;
       BrowserApi.isWebExtensionsApi = originalIsWebExtensionsApi;
       delete (global as any).browser;
+    });
+  });
+
+  describe("clearLegacyFormAutofillOverrides", () => {
+    it("releases Bitwarden's address and card overrides without setting any values", async () => {
+      await BrowserApi.clearLegacyFormAutofillOverrides();
+
+      expect(chrome.privacy.services.autofillAddressEnabled.clear).toHaveBeenCalledWith({});
+      expect(chrome.privacy.services.autofillCreditCardEnabled.clear).toHaveBeenCalledWith({});
+      expect(chrome.privacy.services.autofillAddressEnabled.set).not.toHaveBeenCalled();
+      expect(chrome.privacy.services.autofillCreditCardEnabled.set).not.toHaveBeenCalled();
+      expect(chrome.privacy.services.passwordSavingEnabled.set).not.toHaveBeenCalled();
+    });
+
+    it("skips cleanup when Bitwarden lacks the privacy permission", async () => {
+      const permissionsGranted = jest
+        .spyOn(BrowserApi, "permissionsGranted")
+        .mockResolvedValueOnce(false);
+
+      await BrowserApi.clearLegacyFormAutofillOverrides();
+
+      expect(permissionsGranted).toHaveBeenCalledWith(["privacy"]);
+      expect(chrome.privacy.services.autofillAddressEnabled.clear).not.toHaveBeenCalled();
+      expect(chrome.privacy.services.autofillCreditCardEnabled.clear).not.toHaveBeenCalled();
+      permissionsGranted.mockRestore();
     });
   });
 

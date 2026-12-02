@@ -168,6 +168,10 @@ export default class RuntimeBackground {
 
     // For messages that require the full on message interface
     BrowserApi.messageListener("runtime.background", backgroundMessageListener);
+
+    await BrowserApi.clearLegacyFormAutofillOverrides().catch((error: unknown) =>
+      this.logService.error("Failed to clear legacy address and card autofill overrides", error),
+    );
   }
 
   // Messages that need the chrome sender and send back a response need to be registered in this method.

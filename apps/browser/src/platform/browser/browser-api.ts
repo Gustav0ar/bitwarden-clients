@@ -1009,60 +1009,45 @@ export class BrowserApi {
   }
 
   /**
-   * Identifies if the browser autofill settings are overridden by the extension.
+   * Returns whether Bitwarden has turned off the browser's password saving.
    */
   static async browserAutofillSettingsOverridden(): Promise<boolean> {
     if (!(await BrowserApi.permissionsGranted(["privacy"]))) {
       return false;
     }
 
-    const checkOverrideStatus = (details: chrome.types.ChromeSettingGetResult<boolean>) =>
-      details.levelOfControl === "controlled_by_this_extension" && !details.value;
-
-    const passwordSavingOverridden: boolean = await new Promise((resolve) =>
+    return new Promise((resolve) =>
       chrome.privacy.services.passwordSavingEnabled.get({}, (details) =>
-        resolve(checkOverrideStatus(details)),
+        resolve(details.levelOfControl === "controlled_by_this_extension" && !details.value),
       ),
     );
-
-    if (BrowserApi.isFirefox) {
-      return passwordSavingOverridden;
-    }
-
-    const autofillAddressOverridden: boolean = await new Promise((resolve) =>
-      chrome.privacy.services.autofillAddressEnabled.get({}, (details) =>
-        resolve(checkOverrideStatus(details)),
-      ),
-    );
-
-    const autofillCreditCardOverridden: boolean = await new Promise((resolve) =>
-      chrome.privacy.services.autofillCreditCardEnabled.get({}, (details) =>
-        resolve(checkOverrideStatus(details)),
-      ),
-    );
-
-    return autofillAddressOverridden && autofillCreditCardOverridden && passwordSavingOverridden;
   }
 
   /**
-   * Updates the browser autofill settings to the given value.
-   *
-   * @param value - Determines whether to enable or disable the autofill settings.
+   * Enables or disables the browser's password saving for the default password manager setting.
    */
   static async updateDefaultBrowserAutofillSettings(value: boolean) {
-    if (BrowserApi.isFirefox) {
-      if (BrowserApi.isWebExtensionsApi) {
-        await browser.privacy?.services?.passwordSavingEnabled?.set({ value });
-      } else {
-        await chrome.privacy.services.passwordSavingEnabled.set({ value });
-      }
-
+    if (BrowserApi.isFirefox && BrowserApi.isWebExtensionsApi) {
+      await browser.privacy?.services?.passwordSavingEnabled?.set({ value });
       return;
     }
 
-    await chrome.privacy.services.autofillAddressEnabled.set({ value });
-    await chrome.privacy.services.autofillCreditCardEnabled.set({ value });
     await chrome.privacy.services.passwordSavingEnabled.set({ value });
+  }
+
+  /**
+   * Releases address and card settings controlled by older versions of Bitwarden.
+   */
+  static async clearLegacyFormAutofillOverrides(): Promise<void> {
+    const services = chrome.privacy?.services;
+    if (BrowserApi.isFirefox || !services || !(await BrowserApi.permissionsGranted(["privacy"]))) {
+      return;
+    }
+
+    await Promise.all([
+      services.autofillAddressEnabled?.clear({}),
+      services.autofillCreditCardEnabled?.clear({}),
+    ]);
   }
 
   /**

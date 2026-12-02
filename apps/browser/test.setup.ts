@@ -122,10 +122,12 @@ const port = {
 const privacy = {
   services: {
     autofillAddressEnabled: {
+      clear: jest.fn(),
       get: jest.fn(),
       set: jest.fn(),
     },
     autofillCreditCardEnabled: {
+      clear: jest.fn(),
       get: jest.fn(),
       set: jest.fn(),
     },
