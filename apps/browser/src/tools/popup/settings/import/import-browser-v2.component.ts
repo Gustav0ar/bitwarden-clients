@@ -11,6 +11,8 @@ import {
 import {
   ImportComponent,
   ImporterProviders,
+  KEEPER_SSO_TAB_MONITOR,
+  LASTPASS_IMPORT_PAGE_FOCUS,
   SYSTEM_SERVICE_PROVIDER,
 } from "@bitwarden/importer-ui";
 import { safeProvider } from "@bitwarden/ui-common";
@@ -19,6 +21,9 @@ import { PopOutComponent } from "../../../../platform/popup/components/pop-out.c
 import { PopupFooterComponent } from "../../../../platform/popup/layout/popup-footer.component";
 import { PopupHeaderComponent } from "../../../../platform/popup/layout/popup-header.component";
 import { PopupPageComponent } from "../../../../platform/popup/layout/popup-page.component";
+
+import { BrowserKeeperSsoTabMonitor } from "./browser-keeper-sso-tab-monitor";
+import { BrowserLastPassImportPageFocus } from "./browser-lastpass-import-page-focus";
 
 // FIXME(https://bitwarden.atlassian.net/browse/CL-764): Migrate to OnPush
 // eslint-disable-next-line @angular-eslint/prefer-on-push-component-change-detection
@@ -38,6 +43,8 @@ import { PopupPageComponent } from "../../../../platform/popup/layout/popup-page
   ],
   providers: [
     ...ImporterProviders,
+    { provide: KEEPER_SSO_TAB_MONITOR, useClass: BrowserKeeperSsoTabMonitor },
+    { provide: LASTPASS_IMPORT_PAGE_FOCUS, useClass: BrowserLastPassImportPageFocus },
     safeProvider({
       provide: ImportMetadataServiceAbstraction,
       useClass: DefaultImportMetadataService,
