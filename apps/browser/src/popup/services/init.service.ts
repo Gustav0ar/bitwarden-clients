@@ -40,12 +40,14 @@ export class InitService {
       limitPerformanceMeasurements();
       await this.sdkLoadService.loadAndInit();
       this.unlockService.init();
-      await this.ipcService.init();
-      await this.migrationRunner.waitForCompletion(); // Browser background is responsible for migrations
-      await this.i18nService.init();
+      // The background runs migrations independently of the popup's IPC connection.
+      await Promise.all([this.ipcService.init(), this.migrationRunner.waitForCompletion()]);
+      await Promise.all([
+        this.i18nService.init(),
+        this.viewCacheService.init(),
+        this.sizeService.init(),
+      ]);
       this.twoFactorService.init();
-      await this.viewCacheService.init();
-      await this.sizeService.init();
 
       this.automationDriver.attachToGlobal(self);
 

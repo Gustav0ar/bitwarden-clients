@@ -358,7 +358,9 @@ module.exports.buildConfig = function buildConfig(params) {
         new TerserPlugin({
           // Only the local standalone build minifies the autofill scripts injected into pages.
           exclude: [
-            standaloneLinuxBiometrics ? /^content\/(?!bootstrap-autofill)/ : /^content\//,
+            standaloneLinuxBiometrics
+              ? /^content\/(?!(?:bootstrap-autofill|autofiller|contextMenuHandler|content-message-handler))/
+              : /^content\//,
             /^notification\//,
             /^overlay\//,
           ],
@@ -416,7 +418,9 @@ module.exports.buildConfig = function buildConfig(params) {
         path: require.resolve("path-browserify"),
       },
       cache: true,
-      alias: params.importAliases,
+      alias: standaloneLinuxBiometrics
+        ? { ...params.importAliases, zxcvbn$: path.resolve(__dirname, "webpack/lazy-zxcvbn.js") }
+        : params.importAliases,
     },
     output: {
       filename: "[name].js",

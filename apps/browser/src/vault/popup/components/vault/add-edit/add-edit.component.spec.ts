@@ -42,11 +42,6 @@ import { VaultPopupAutofillService } from "../../../services/vault-popup-autofil
 
 import { AddEditComponent } from "./add-edit.component";
 
-// 'qrcode-parser' is used by `BrowserTotpCaptureService` but is an es6 module that jest can't compile.
-// Mock the entire module here to prevent jest from throwing an error. I wasn't able to find a way to mock the
-// `BrowserTotpCaptureService` where jest would not load the file in the first place.
-jest.mock("qrcode-parser", () => {});
-
 describe("AddEditComponent", () => {
   let component: AddEditComponent;
   let fixture: ComponentFixture<AddEditComponent>;

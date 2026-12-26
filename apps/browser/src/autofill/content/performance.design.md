@@ -132,4 +132,4 @@ Build-time gating closes that surface. In production, the flag is the literal `f
 
 ### What the gate does not do
 
-Standard builds exclude content scripts from Terser minification, so disabled instrumentation remains as dead code. The standalone Linux production build minifies the autofill bootstrap scripts, allowing Terser to remove those branches.
+Standard builds exclude content scripts from Terser minification, so disabled instrumentation remains as dead code. The standalone Linux production build minifies the autofill bootstrap scripts, autofiller, context menu handler, and content message handler. This lets Terser remove disabled instrumentation from these scripts.

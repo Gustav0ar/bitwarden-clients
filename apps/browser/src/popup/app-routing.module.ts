@@ -69,9 +69,6 @@ import { AutofillComponent } from "../autofill/popup/settings/autofill.component
 import { BlockedDomainsComponent } from "../autofill/popup/settings/blocked-domains.component";
 import { ExcludedDomainsComponent } from "../autofill/popup/settings/excluded-domains.component";
 import { NotificationsSettingsComponent } from "../autofill/popup/settings/notifications.component";
-import { PremiumV2Component } from "../billing/popup/settings/premium-v2.component";
-import { HealthRiskCategoryDetailComponent } from "../dirt/health/popup/health-risk-category-detail.component";
-import { HealthComponent } from "../dirt/health/popup/health.component";
 import {
   canAccessHealth,
   canAccessHealthDetail,
@@ -81,24 +78,14 @@ import { ProtectedByComponent } from "../dirt/phishing-detection/popup/protected
 import BrowserPopupUtils from "../platform/browser/browser-popup-utils";
 import { popupRouterCacheGuard } from "../platform/popup/view-cache/popup-router-cache.service";
 import { RouteCacheOptions } from "../platform/services/popup-view-cache-background.service";
-import { CredentialGeneratorHistoryComponent } from "../tools/popup/generator/credential-generator-history.component";
 import { CredentialGeneratorComponent } from "../tools/popup/generator/credential-generator.component";
 import { filePickerPopoutGuard } from "../tools/popup/guards/file-picker-popout.guard";
 import { importUpgradeRedirectGuard } from "../tools/popup/guards/import-upgrade-redirect.guard";
 import { importUpgradeRequiredGuard } from "../tools/popup/guards/import-upgrade-required.guard";
-import { SendAddEditComponent as SendAddEditV2Component } from "../tools/popup/send-v2/add-edit/send-add-edit.component";
-import { SendCreatedComponent } from "../tools/popup/send-v2/send-created/send-created.component";
-import { SendV2Component } from "../tools/popup/send-v2/send-v2.component";
 import { AboutPageV2Component } from "../tools/popup/settings/about-page/about-page-v2.component";
-import { ExportBrowserV2Component } from "../tools/popup/settings/export/export-browser-v2.component";
-import { ImportBrowserV2Component } from "../tools/popup/settings/import/import-browser-v2.component";
-import { ImportShellBrowserComponent } from "../tools/popup/settings/import/import-shell-browser.component";
 import { SettingsV2Component } from "../tools/popup/settings/settings-v2.component";
-import { ShareItemComponent } from "../tools/popup/share/share-item.component";
-import { AtRiskPasswordsComponent } from "../vault/popup/components/at-risk-passwords/at-risk-passwords.component";
 import { AddEditComponent } from "../vault/popup/components/vault/add-edit/add-edit.component";
 import { AssignCollections } from "../vault/popup/components/vault/assign-collections/assign-collections.component";
-import { AttachmentsComponent } from "../vault/popup/components/vault/attachments/attachments.component";
 import { IntroCarouselComponent } from "../vault/popup/components/vault/intro-carousel/intro-carousel.component";
 import { NewItemPageComponent } from "../vault/popup/components/vault/new-item-page/new-item-page.component";
 import { PasswordHistoryComponent } from "../vault/popup/components/vault/vault-password-history/vault-password-history.component";
@@ -279,7 +266,10 @@ const routes: Routes = [
   },
   {
     path: "attachments",
-    component: AttachmentsComponent,
+    loadComponent: () =>
+      import("../vault/popup/components/vault/attachments/attachments.component").then(
+        (m) => m.AttachmentsComponent,
+      ),
     canActivate: [authGuard, filePickerPopoutGuard()],
     data: { elevation: 4 } satisfies RouteDataProperties,
   },
@@ -291,19 +281,28 @@ const routes: Routes = [
   },
   {
     path: "generator-history",
-    component: CredentialGeneratorHistoryComponent,
+    loadComponent: () =>
+      import("../tools/popup/generator/credential-generator-history.component").then(
+        (m) => m.CredentialGeneratorHistoryComponent,
+      ),
     canActivate: [authGuard],
     data: { elevation: 1 } satisfies RouteDataProperties,
   },
   {
     path: "import",
-    component: ImportBrowserV2Component,
+    loadComponent: () =>
+      import("../tools/popup/settings/import/import-browser-v2.component").then(
+        (m) => m.ImportBrowserV2Component,
+      ),
     canActivate: [authGuard, importUpgradeRedirectGuard, filePickerPopoutGuard()],
     data: { elevation: 1 } satisfies RouteDataProperties,
   },
   {
     path: "import-source-select",
-    component: ImportShellBrowserComponent,
+    loadComponent: () =>
+      import("../tools/popup/settings/import/import-shell-browser.component").then(
+        (m) => m.ImportShellBrowserComponent,
+      ),
     canActivate: [authGuard, importUpgradeRequiredGuard],
     data: { elevation: 1, importShell: true } satisfies RouteDataProperties,
     children: [
@@ -339,7 +338,10 @@ const routes: Routes = [
   },
   {
     path: "export",
-    component: ExportBrowserV2Component,
+    loadComponent: () =>
+      import("../tools/popup/settings/export/export-browser-v2.component").then(
+        (m) => m.ExportBrowserV2Component,
+      ),
     canActivate: [authGuard],
     data: { elevation: 2 } satisfies RouteDataProperties,
   },
@@ -404,7 +406,8 @@ const routes: Routes = [
   },
   {
     path: "premium",
-    component: PremiumV2Component,
+    loadComponent: () =>
+      import("../billing/popup/settings/premium-v2.component").then((m) => m.PremiumV2Component),
     canActivate: [authGuard],
     data: { elevation: 3 } satisfies RouteDataProperties,
   },
@@ -428,25 +431,35 @@ const routes: Routes = [
   },
   {
     path: "add-send",
-    component: SendAddEditV2Component,
+    loadComponent: () =>
+      import("../tools/popup/send-v2/add-edit/send-add-edit.component").then(
+        (m) => m.SendAddEditComponent,
+      ),
     canActivate: [authGuard, filePickerPopoutGuard()],
     data: { elevation: 1 } satisfies RouteDataProperties,
   },
   {
     path: "edit-send",
-    component: SendAddEditV2Component,
+    loadComponent: () =>
+      import("../tools/popup/send-v2/add-edit/send-add-edit.component").then(
+        (m) => m.SendAddEditComponent,
+      ),
     canActivate: [authGuard],
     data: { elevation: 1 } satisfies RouteDataProperties,
   },
   {
     path: "send-created",
-    component: SendCreatedComponent,
+    loadComponent: () =>
+      import("../tools/popup/send-v2/send-created/send-created.component").then(
+        (m) => m.SendCreatedComponent,
+      ),
     canActivate: [authGuard],
     data: { elevation: 1 } satisfies RouteDataProperties,
   },
   {
     path: "share-item",
-    component: ShareItemComponent,
+    loadComponent: () =>
+      import("../tools/popup/share/share-item.component").then((m) => m.ShareItemComponent),
     canActivate: [authGuard, canAccessFeature(FeatureFlag.PM34203TemporaryItemSharing)],
     // Above "view-cipher"
     data: { elevation: 4 } satisfies RouteDataProperties,
@@ -849,13 +862,15 @@ const routes: Routes = [
       },
       {
         path: "send",
-        component: SendV2Component,
+        loadComponent: () =>
+          import("../tools/popup/send-v2/send-v2.component").then((m) => m.SendV2Component),
         canActivate: [authGuard],
         data: { elevation: 0 } satisfies RouteDataProperties,
       },
       {
         path: "health",
-        component: HealthComponent,
+        loadComponent: () =>
+          import("../dirt/health/popup/health.component").then((m) => m.HealthComponent),
         canActivate: [authGuard, canAccessHealth],
         data: { elevation: 0 } satisfies RouteDataProperties,
       },
@@ -863,13 +878,19 @@ const routes: Routes = [
   },
   {
     path: "health/:category",
-    component: HealthRiskCategoryDetailComponent,
+    loadComponent: () =>
+      import("../dirt/health/popup/health-risk-category-detail.component").then(
+        (m) => m.HealthRiskCategoryDetailComponent,
+      ),
     canActivate: [authGuard, canAccessHealth, canAccessHealthDetail],
     data: { elevation: 1 } satisfies RouteDataProperties,
   },
   {
     path: "at-risk-passwords",
-    component: AtRiskPasswordsComponent,
+    loadComponent: () =>
+      import("../vault/popup/components/at-risk-passwords/at-risk-passwords.component").then(
+        (m) => m.AtRiskPasswordsComponent,
+      ),
     canActivate: [atRiskPasswordAuthGuard, canAccessAtRiskPasswords, hasAtRiskPasswords],
   },
   {

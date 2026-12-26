@@ -2,9 +2,6 @@ import { ActivatedRouteSnapshot } from "@angular/router";
 
 import { NoRouteReuseStrategy } from "./app-routing.module";
 
-// 'qrcode-parser' is an es6 module jest can't compile; the routing module pulls it in through BrowserTotpCaptureService.
-jest.mock("qrcode-parser", () => {});
-
 describe("NoRouteReuseStrategy", () => {
   const strategy = new NoRouteReuseStrategy();
   const snapshot = (routeConfig: unknown) => ({ routeConfig }) as ActivatedRouteSnapshot;

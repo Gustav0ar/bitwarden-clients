@@ -8,9 +8,6 @@ import { importUpgradeRequiredGuard } from "../tools/popup/guards/import-upgrade
 
 import { AppRoutingModule } from "./app-routing.module";
 
-// 'qrcode-parser' is an es6 module jest can't compile; the routing module pulls it in through BrowserTotpCaptureService.
-jest.mock("qrcode-parser", () => {});
-
 function findRoute(candidates: Route[], path: string): Route[] {
   return candidates.flatMap((route) => [
     ...(route.path === path ? [route] : []),
