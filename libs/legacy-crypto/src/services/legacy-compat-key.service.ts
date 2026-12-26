@@ -1,4 +1,3 @@
-import * as bigInt from "big-integer";
 import { firstValueFrom, map } from "rxjs";
 
 import { AccountService } from "@bitwarden/common/auth/abstractions/account.service";
@@ -217,18 +216,23 @@ export class DefaultLegacyCompatKeyService implements LegacyCompatKeyServiceAbst
     const entropyPerWord = Math.log(EFFLongWordList.length) / Math.log(2);
     let numWords = Math.ceil(minimumEntropy / entropyPerWord);
 
-    const hashArr = Array.from(new Uint8Array(hash));
-    const entropyAvailable = hashArr.length * 4;
+    const bytes = new Uint8Array(hash);
+    const entropyAvailable = bytes.length * 4;
     if (numWords * entropyPerWord > entropyAvailable) {
       throw new Error("Output entropy of hash function is too small");
     }
 
     const phrase: string[] = [];
-    let hashNumber = bigInt.fromArray(hashArr, 256);
+    const wordListLength = BigInt(EFFLongWordList.length);
+    const eight = BigInt(8);
+    let hashNumber = BigInt(0);
+    for (const byte of bytes) {
+      hashNumber = (hashNumber << eight) | BigInt(byte);
+    }
     while (numWords--) {
-      const remainder = hashNumber.mod(EFFLongWordList.length);
-      hashNumber = hashNumber.divide(EFFLongWordList.length);
-      phrase.push(EFFLongWordList[remainder as any]);
+      const remainder = Number(hashNumber % wordListLength);
+      hashNumber /= wordListLength;
+      phrase.push(EFFLongWordList[remainder]);
     }
     return phrase;
   }

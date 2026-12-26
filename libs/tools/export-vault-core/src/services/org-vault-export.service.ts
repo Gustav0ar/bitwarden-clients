@@ -1,6 +1,5 @@
 // FIXME: Update this file to be type safe and remove this and next line
 // @ts-strict-ignore
-import * as papa from "papaparse";
 import { filter, firstValueFrom, map } from "rxjs";
 
 import { CollectionService } from "@bitwarden/admin-console/common";
@@ -183,7 +182,7 @@ export class OrganizationVaultExportService
     await Promise.all(promises);
 
     if (format === "csv") {
-      return this.buildCsvExport(decCollections, decCiphers);
+      return await this.buildCsvExport(decCollections, decCiphers);
     }
     return this.buildJsonExport(decCollections, decCiphers);
   }
@@ -311,7 +310,7 @@ export class OrganizationVaultExportService
     );
 
     if (format === "csv") {
-      return this.buildCsvExport(decCollections, decCiphers);
+      return await this.buildCsvExport(decCollections, decCiphers);
     }
     return this.buildJsonExport(decCollections, decCiphers);
   }
@@ -362,7 +361,10 @@ export class OrganizationVaultExportService
     return JSON.stringify(jsonDoc, null, "  ");
   }
 
-  private buildCsvExport(decCollections: CollectionView[], decCiphers: CipherView[]): string {
+  private async buildCsvExport(
+    decCollections: CollectionView[],
+    decCiphers: CipherView[],
+  ): Promise<string> {
     const collectionsMap = new Map<string, CollectionView>();
     decCollections.forEach((c) => {
       collectionsMap.set(c.id, c);
@@ -386,6 +388,8 @@ export class OrganizationVaultExportService
       exportCiphers.push(cipher);
     });
 
+    const papaModule = await import("papaparse");
+    const papa = (papaModule as unknown as { default?: typeof papaModule }).default ?? papaModule;
     return papa.unparse(exportCiphers);
   }
 

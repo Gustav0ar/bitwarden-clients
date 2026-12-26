@@ -7,5 +7,9 @@
   "main": "index.js",
   "types": "index.d.ts",
   "license": "GPL-3.0",
-  "author": "key-management"
+  "author": "key-management",
+  "sideEffects": [
+    "*.css",
+    "*.scss"
+  ]
 }

@@ -1,5 +1,3 @@
-import * as forge from "node-forge";
-
 import { SdkLoadService } from "@bitwarden/common/platform/abstractions/sdk/sdk-load.service";
 import { Utils } from "@bitwarden/common/platform/misc/utils";
 import { measured, PerfTrackGroup } from "@bitwarden/logging";
@@ -7,6 +5,8 @@ import { PureCrypto } from "@bitwarden/sdk-internal";
 
 import { CryptoFunctionService } from "../abstractions/crypto-function.service";
 import { UnsignedPublicKey } from "../types/key-types";
+
+import { md5 } from "./md5";
 
 const PERF_TRACK_GROUP = PerfTrackGroup.Crypto;
 const PERF_TRACK = "Slow Crypto";
@@ -123,10 +123,7 @@ export class WebCryptoFunctionService implements CryptoFunctionService {
     algorithm: "sha1" | "sha256" | "sha512" | "md5",
   ): Promise<Uint8Array<ArrayBuffer>> {
     if (algorithm === "md5") {
-      const md = forge.md.md5.create();
-      const valueBytes = this.toByteString(value);
-      md.update(valueBytes, "raw");
-      return Utils.fromByteStringToArray(md.digest().data);
+      return md5(this.toBuf(value));
     }
 
     const valueBuf = this.toBuf(value);
@@ -179,17 +176,6 @@ export class WebCryptoFunctionService implements CryptoFunctionService {
       buf = value as Uint8Array<ArrayBuffer>;
     }
     return buf;
-  }
-
-  private toByteString(value: string | Uint8Array): string {
-    let bytes: string;
-    if (typeof value === "string") {
-      bytes = forge.util.encodeUtf8(value);
-    } else {
-      // Null assertion is safe because this function takes a non-null value and is private.
-      bytes = Utils.fromArrayToByteString(this.toBuf(value));
-    }
-    return bytes;
   }
 
   private toWebCryptoAlgorithm(algorithm: "sha1" | "sha256" | "sha512" | "md5"): string {

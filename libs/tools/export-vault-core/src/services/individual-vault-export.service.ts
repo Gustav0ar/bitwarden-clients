@@ -1,7 +1,6 @@
 // FIXME: Update this file to be type safe and remove this and next line
 // @ts-strict-ignore
-import * as JSZip from "jszip";
-import * as papa from "papaparse";
+import type JSZip from "jszip";
 import { firstValueFrom } from "rxjs";
 
 import { ApiService } from "@bitwarden/common/abstractions/api.service";
@@ -93,7 +92,12 @@ export class IndividualVaultExportService
    * @returns A unencrypted export including attachments
    */
   async getDecryptedExportZip(activeUserId: UserId): Promise<ExportedVaultAsBlob> {
-    const zip = new JSZip();
+    const zipModule = await import("jszip");
+    type JSZipConstructor = new () => JSZip;
+    const JSZipCtor =
+      (zipModule as unknown as { default?: JSZipConstructor }).default ??
+      (zipModule as unknown as JSZipConstructor);
+    const zip = new JSZipCtor();
 
     // ciphers
     const exportedVault = await this.getDecryptedExport(activeUserId, "json");
@@ -222,7 +226,7 @@ export class IndividualVaultExportService
     if (format === "csv") {
       return {
         type: "text/plain",
-        data: this.buildCsvExport(decFolders, decCiphers),
+        data: await this.buildCsvExport(decFolders, decCiphers),
         fileName: ExportHelper.getFileName("", "csv"),
       } as ExportedVaultAsString;
     }
@@ -301,7 +305,10 @@ export class IndividualVaultExportService
     } as ExportedVaultAsString;
   }
 
-  private buildCsvExport(decFolders: FolderView[], decCiphers: CipherView[]): string {
+  private async buildCsvExport(
+    decFolders: FolderView[],
+    decCiphers: CipherView[],
+  ): Promise<string> {
     const foldersMap = new Map<string, FolderView>();
     decFolders.forEach((f) => {
       if (f.id) {
@@ -327,6 +334,8 @@ export class IndividualVaultExportService
       exportCiphers.push(cipher);
     });
 
+    const papaModule = await import("papaparse");
+    const papa = (papaModule as unknown as { default?: typeof papaModule }).default ?? papaModule;
     return papa.unparse(exportCiphers);
   }
 
