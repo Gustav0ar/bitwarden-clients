@@ -206,10 +206,6 @@ import { ApiService } from "@bitwarden/common/services/api.service";
 import { AuditService } from "@bitwarden/common/services/audit.service";
 import { KeyServiceLegacyEncryptorProvider } from "@bitwarden/common/tools/cryptography/key-service-legacy-encryptor-provider";
 import { buildExtensionRegistry } from "@bitwarden/common/tools/extension/factory";
-import {
-  PasswordStrengthService,
-  PasswordStrengthServiceAbstraction,
-} from "@bitwarden/common/tools/password-strength";
 import { createSystemServiceProvider } from "@bitwarden/common/tools/providers";
 import { SendApiServiceSelector } from "@bitwarden/common/tools/send/services/send-api-service.selector";
 import { SendApiService } from "@bitwarden/common/tools/send/services/send-api.service";
@@ -270,14 +266,6 @@ import {
   UsernameGenerationServiceAbstraction,
 } from "@bitwarden/generator-legacy";
 import {
-  DefaultImportMetadataService,
-  ImportApiService,
-  ImportApiServiceAbstraction,
-  ImportMetadataServiceAbstraction,
-  ImportService,
-  ImportServiceAbstraction,
-} from "@bitwarden/importer-core";
-import {
   BiometricStateService,
   DefaultBiometricStateService,
   DefaultKdfConfigService,
@@ -323,16 +311,6 @@ import {
   InlineDerivedStateProvider,
 } from "@bitwarden/state-internal";
 import { AutoUnlockService, DefaultAutoUnlockService, LockService } from "@bitwarden/unlock";
-import {
-  IndividualVaultExportService,
-  IndividualVaultExportServiceAbstraction,
-  OrganizationVaultExportService,
-  OrganizationVaultExportServiceAbstraction,
-  DefaultVaultExportApiService,
-  VaultExportApiService,
-  VaultExportService,
-  VaultExportServiceAbstraction,
-} from "@bitwarden/vault-export-core";
 
 import { ExtensionAuthRequestAnsweringService } from "../auth/services/auth-request-answering/extension-auth-request-answering.service";
 import { AuthStatusBadgeUpdaterService } from "../auth/services/auth-status-badge-updater.service";
@@ -463,7 +441,6 @@ export default class MainBackground {
   credentialGeneratorService: CredentialGeneratorService;
   generatorHistoryService: GeneratorHistoryService;
   syncService: SyncService;
-  passwordStrengthService: PasswordStrengthServiceAbstraction;
   totpService: TotpServiceAbstraction;
   autofillLifecycleService: AutofillLifecycleService;
   autofillService: AutofillServiceAbstraction;
@@ -472,11 +449,6 @@ export default class MainBackground {
   auditService: AuditServiceAbstraction;
   authService: AuthServiceAbstraction;
   loginEmailService: LoginEmailServiceAbstraction;
-  importApiService: ImportApiServiceAbstraction;
-  importMetadataService: ImportMetadataServiceAbstraction;
-  importService: ImportServiceAbstraction;
-  exportApiService: VaultExportApiService;
-  exportService: VaultExportServiceAbstraction;
   searchService: SearchServiceAbstraction;
   serverNotificationsService: ServerNotificationsService;
   systemNotificationService: SystemNotificationsService;
@@ -533,8 +505,6 @@ export default class MainBackground {
   migrationRunner: MigrationRunner;
   taskSchedulerService: BrowserTaskSchedulerService;
   fido2Background: Fido2BackgroundAbstraction;
-  individualVaultExportService: IndividualVaultExportServiceAbstraction;
-  organizationVaultExportService: OrganizationVaultExportServiceAbstraction;
   vaultSettingsService: VaultSettingsServiceAbstraction;
   pendingAuthRequestStateService: PendingAuthRequestsStateService;
   biometricStateService: BiometricStateService;
@@ -1086,8 +1056,6 @@ export default class MainBackground {
       this.unlockService,
     );
 
-    this.passwordStrengthService = new PasswordStrengthService();
-
     this.passwordGenerationService = legacyPasswordGenerationServiceFactory(
       this.policyService,
       this.accountService,
@@ -1388,70 +1356,6 @@ export default class MainBackground {
       this.cryptoFunctionService,
       this.apiService,
       this.hibpApiService,
-    );
-
-    this.importApiService = new ImportApiService(this.apiService);
-
-    this.importMetadataService = new DefaultImportMetadataService(
-      createSystemServiceProvider(
-        new KeyServiceLegacyEncryptorProvider(
-          this.encryptService,
-          this.keyService,
-          this.sdkService,
-        ),
-        this.stateProvider,
-        this.policyService,
-        buildExtensionRegistry(),
-        this.logService,
-        this.platformUtilsService,
-        this.configService,
-      ),
-    );
-
-    this.importService = new ImportService(
-      this.cipherService,
-      this.folderService,
-      this.importApiService,
-      this.i18nService,
-      this.collectionService,
-      this.keyService,
-      this.encryptService,
-      this.keyGenerationService,
-      this.accountService,
-      this.restrictedItemTypesService,
-      this.configService,
-      this.sdkService,
-    );
-
-    this.individualVaultExportService = new IndividualVaultExportService(
-      this.folderService,
-      this.cipherService,
-      this.keyGenerationService,
-      this.keyService,
-      this.encryptService,
-      this.kdfConfigService,
-      this.apiService,
-      this.restrictedItemTypesService,
-      this.logService,
-    );
-
-    this.exportApiService = new DefaultVaultExportApiService(this.apiService);
-
-    this.organizationVaultExportService = new OrganizationVaultExportService(
-      this.cipherService,
-      this.exportApiService,
-      this.keyGenerationService,
-      this.keyService,
-      this.encryptService,
-      this.collectionService,
-      this.kdfConfigService,
-      this.restrictedItemTypesService,
-    );
-
-    this.exportService = new VaultExportService(
-      this.individualVaultExportService,
-      this.organizationVaultExportService,
-      this.accountService,
     );
 
     this.browserInitialInstallService = new BrowserInitialInstallService(this.stateProvider);
