@@ -1,5 +1,7 @@
+import { catchError, EMPTY, filter, firstValueFrom, map, merge, switchMap, timer } from "rxjs";
+
 import { LogService } from "@bitwarden/logging";
-import { AbstractStorageService } from "@bitwarden/storage-core";
+import { AbstractStorageService, ObservableStorageService } from "@bitwarden/storage-core";
 
 import { MigrationBuilder } from "./migration-builder";
 import { EverHadUserKeyMigrator } from "./migrations/10-move-ever-had-user-key-to-state-providers";
@@ -205,42 +207,29 @@ export async function currentVersion(
  * @param logService Log service
  */
 export async function waitForMigrations(
-  storageService: AbstractStorageService,
+  storageService: AbstractStorageService & Partial<ObservableStorageService>,
   logService: LogService,
 ) {
-  const isReady = async () => {
-    const version = await currentVersion(storageService, logService);
-    // The saved version is what we consider the latest
-    // migrations should be complete, the state version
-    // shouldn't become larger than `CURRENT_VERSION` in
-    // any normal usage of the application but it is common
-    // enough in dev scenarios where we want to consider that
-    // ready as well and return true in that scenario.
-    return version >= CURRENT_VERSION;
-  };
+  const isReady = async () => (await currentVersion(storageService, logService)) >= CURRENT_VERSION;
+  if (await isReady()) {
+    return;
+  }
 
-  const wait = async (time: number) => {
-    // Wait exponentially
-    const nextTime = time * 2;
-    if (nextTime > 8192) {
-      // Don't wait longer than ~8 seconds in a single wait,
-      // if the migrations still haven't happened. They aren't
-      // likely to.
+  // A save can be an intermediate migration. Always re-read the version before proceeding.
+  const updates$ = "updates$" in storageService ? storageService.updates$ : undefined;
+  const readyOnSave$ = (updates$ ?? EMPTY).pipe(
+    filter(({ key, updateType }) => key === "stateVersion" && updateType === "save"),
+    switchMap(isReady),
+    filter(Boolean),
+    catchError(() => EMPTY),
+  );
+
+  // Keep the original ~8s polling budget for missed events and non-observable storage.
+  for (let delay = 2; delay <= 4096; delay *= 2) {
+    const poll$ = timer(delay).pipe(map(() => false));
+    const ready = await firstValueFrom(merge(readyOnSave$, poll$));
+    if (ready || (await isReady())) {
       return;
     }
-    return new Promise<void>((resolve) => {
-      setTimeout(async () => {
-        if (!(await isReady())) {
-          logService.info(`Waiting for migrations to finish, waiting for ${nextTime}ms`);
-          await wait(nextTime);
-        }
-        resolve();
-      }, time);
-    });
-  };
-
-  if (!(await isReady())) {
-    // Wait for 2ms to start with
-    await wait(2);
   }
 }
