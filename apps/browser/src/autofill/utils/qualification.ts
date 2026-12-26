@@ -296,12 +296,50 @@ export function isAmbiguousFieldNonLogin(
   return anyFieldInFormMatches(field, pageDetails, keywords);
 }
 
+/** Match whole tokens in compound values such as "section-login current-password". */
+export function hasAutocompleteToken(
+  field: Pick<AutofillField, "autoCompleteType">,
+  expected: string | ReadonlySet<string>,
+): boolean {
+  const value = field.autoCompleteType;
+  if (!value || typeof value !== "string") {
+    return false;
+  }
+  const tokens = value.toLowerCase().split(/\s+/);
+  return typeof expected === "string"
+    ? tokens.includes(expected)
+    : tokens.some((token) => expected.has(token));
+}
+
+const passwordTokens = new Set([
+  AutoFillConstants.AutocompleteCurrentPassword,
+  AutoFillConstants.AutocompleteNewPassword,
+]);
+
+/** A show-password toggle can change a password input to text. */
+export function isLikePasswordField(field: AutofillField): boolean {
+  if (field.type !== "text") {
+    return false;
+  }
+  return (
+    hasAutocompleteToken(field, passwordTokens) ||
+    [
+      field.htmlID,
+      field.htmlName,
+      field.placeholder,
+      field["label-aria"],
+      field["label-tag"],
+      field["label-top"],
+    ].some(valueIsLikePassword)
+  );
+}
+
 /**
  * Identifies whether a field value looks like a password field, matching substring tokens
  * (`password`, `passwd`) and whole word/identifier tokens (`senha` without matching `resenha`).
  */
-export function valueIsLikePassword(value: string): boolean {
-  if (value == null) {
+function valueIsLikePassword(value: string | null | undefined): boolean {
+  if (typeof value !== "string" || !value) {
     return false;
   }
   const cleanedValue = value.toLowerCase().replace(/[\s_-]/g, "");
@@ -344,7 +382,7 @@ export function isContextualLoginIdentifierField(
   ) {
     return false;
   }
-  if (field.autoCompleteType?.toLowerCase().split(/\s+/).includes("username")) {
+  if (hasAutocompleteToken(field, "username")) {
     return true;
   }
   if (hasPasswordField) {

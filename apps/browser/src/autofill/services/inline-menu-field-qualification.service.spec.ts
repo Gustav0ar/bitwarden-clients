@@ -1199,7 +1199,29 @@ describe("InlineMenuFieldQualificationService", () => {
     });
   });
 
+  it("matches organization as a whole autocomplete token", () => {
+    const field = createAutofillFieldMock({
+      type: "text",
+      autoCompleteType: "section-work ORGANIZATION",
+    });
+    expect(inlineMenuFieldQualificationService.isFieldForIdentityForm(field, pageDetails)).toBe(
+      true,
+    );
+
+    field.autoCompleteType = "o";
+    expect(inlineMenuFieldQualificationService.isFieldForIdentityForm(field, pageDetails)).toBe(
+      false,
+    );
+  });
+
   describe("isFieldForCreditCardForm", () => {
+    it("recognizes a cardholder's given name without requiring other card fields", () => {
+      const field = createAutofillFieldMock({ autoCompleteType: "section-checkout cc-given-name" });
+      expect(inlineMenuFieldQualificationService.isFieldForCreditCardForm(field, pageDetails)).toBe(
+        true,
+      );
+    });
+
     describe("an invalid credit card field", () => {
       it("has reference to a `new field` keyword", () => {
         const field = mock<AutofillField>({

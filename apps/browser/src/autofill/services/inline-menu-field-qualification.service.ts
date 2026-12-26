@@ -3,12 +3,13 @@ import AutofillPageDetails from "../models/autofill-page-details";
 import { sendExtensionMessage } from "../utils";
 import {
   fieldContainsKeyword,
+  hasAutocompleteToken,
+  isLikePasswordField,
   getSubmitButtonKeywordsSet,
   isContextualLoginIdentifierField,
   isNonLoginUsernameField,
   isAmbiguousFieldNonLogin,
   KeywordMatchMode,
-  valueIsLikePassword,
 } from "../utils/qualification";
 
 import {
@@ -23,7 +24,6 @@ import {
   SubmitChangePasswordButtonNames,
   SubmitLoginButtonNames,
 } from "./autofill-constants";
-import AutofillService from "./autofill.service";
 
 export class InlineMenuFieldQualificationService implements InlineMenuFieldQualificationServiceInterface {
   private searchFieldNamesSet = new Set(AutoFillConstants.SearchFieldNames);
@@ -38,8 +38,6 @@ export class InlineMenuFieldQualificationService implements InlineMenuFieldQuali
     this.webAuthnAutocompleteValue,
   ]);
   private fieldIgnoreListString = AutoFillConstants.FieldIgnoreList.join(",");
-  private currentPasswordAutocompleteValue = "current-password";
-  private newPasswordAutoCompleteValue = "new-password";
   private submitButtonKeywordsMap: SubmitButtonKeywordsMap = new WeakMap();
   private newEmailFieldKeywords = new Set(AutoFillConstants.NewEmailFieldKeywords);
   private creditCardFieldKeywords = [
@@ -58,7 +56,7 @@ export class InlineMenuFieldQualificationService implements InlineMenuFieldQuali
   private sshKeyTitleFieldKeywords = [...SshKeyAutoFillConstants.TitleFieldNames];
   private creditCardNameAutocompleteValues = new Set([
     "cc-name",
-    "cc-given-name,",
+    "cc-given-name",
     "cc-additional-name",
     "cc-family-name",
   ]);
@@ -123,7 +121,6 @@ export class InlineMenuFieldQualificationService implements InlineMenuFieldQuali
   private identityAutocompleteValues = new Set([
     ...this.identityNameAutocompleteValues,
     ...this.loginUsernameAutocompleteValues,
-    ...this.identityCompanyAutocompleteValue,
     ...this.identityAddressAutoCompleteValues,
     ...this.identityCountryAutocompleteValues,
     ...this.identityPhoneNumberAutocompleteValues,
@@ -139,22 +136,9 @@ export class InlineMenuFieldQualificationService implements InlineMenuFieldQuali
    * @param field - The field to validate
    */
   private isExplicitIdentityEmailField(field: AutofillField): boolean {
-    const matchFieldAttributeValues = [field.type, field.htmlName, field.htmlID, field.placeholder];
-    for (let attrIndex = 0; attrIndex < matchFieldAttributeValues.length; attrIndex++) {
-      const attributeValueToMatch = matchFieldAttributeValues[attrIndex];
-
-      if (!attributeValueToMatch) {
-        continue;
-      }
-
-      for (let keywordIndex = 0; keywordIndex < matchFieldAttributeValues.length; keywordIndex++) {
-        if (this.newEmailFieldKeywords.has(attributeValueToMatch)) {
-          return true;
-        }
-      }
-    }
-
-    return false;
+    return [field.type, field.htmlName, field.htmlID, field.placeholder].some(
+      (value) => !!value && this.newEmailFieldKeywords.has(value),
+    );
   }
 
   constructor() {
@@ -205,7 +189,7 @@ export class InlineMenuFieldQualificationService implements InlineMenuFieldQuali
   isFieldForCreditCardForm(field: AutofillField, pageDetails: AutofillPageDetails): boolean {
     // If the field contains any of the standardized autocomplete attribute values
     // for credit card fields, we should assume that the field is part of a credit card form.
-    if (this.fieldContainsAutocompleteValues(field, this.creditCardAutocompleteValues)) {
+    if (hasAutocompleteToken(field, this.creditCardAutocompleteValues)) {
       return true;
     }
 
@@ -318,7 +302,7 @@ export class InlineMenuFieldQualificationService implements InlineMenuFieldQuali
     return (
       // Recognize explicit identity email fields (like id="new-email")
       this.isFieldForIdentityEmail(field) ||
-      this.fieldContainsAutocompleteValues(field, this.identityAutocompleteValues)
+      hasAutocompleteToken(field, this.identityAutocompleteValues)
     );
   }
 
@@ -408,7 +392,7 @@ export class InlineMenuFieldQualificationService implements InlineMenuFieldQuali
 
     // If the provided field is set with an autocomplete value of "current-password", we should assume that
     // the page developer intends for this field to be interpreted as a password field for a login form.
-    if (this.fieldContainsAutocompleteValues(field, this.currentPasswordAutocompleteValue)) {
+    if (hasAutocompleteToken(field, AutoFillConstants.AutocompleteCurrentPassword)) {
       if (!parentForm) {
         return (
           pageDetails.fields.filter(this.isNewPasswordField).filter((f) => f.viewable).length === 0
@@ -491,7 +475,7 @@ export class InlineMenuFieldQualificationService implements InlineMenuFieldQuali
       return false;
     }
 
-    if (this.fieldContainsAutocompleteValues(field, this.loginUsernameAutocompleteValues)) {
+    if (hasAutocompleteToken(field, this.loginUsernameAutocompleteValues)) {
       const newPasswordFieldsInPageDetails = pageDetails.fields.filter(
         (field) => field.viewable && this.isNewPasswordField(field),
       );
@@ -604,7 +588,7 @@ export class InlineMenuFieldQualificationService implements InlineMenuFieldQuali
    * @param field - The field to validate
    */
   isFieldForCardholderName = (field: AutofillField): boolean => {
-    if (this.fieldContainsAutocompleteValues(field, this.creditCardNameAutocompleteValues)) {
+    if (hasAutocompleteToken(field, this.creditCardNameAutocompleteValues)) {
       return true;
     }
 
@@ -621,7 +605,7 @@ export class InlineMenuFieldQualificationService implements InlineMenuFieldQuali
    * @param field - The field to validate
    */
   isFieldForCardNumber = (field: AutofillField): boolean => {
-    if (this.fieldContainsAutocompleteValues(field, this.creditCardNumberAutocompleteValue)) {
+    if (hasAutocompleteToken(field, this.creditCardNumberAutocompleteValue)) {
       return true;
     }
 
@@ -638,9 +622,7 @@ export class InlineMenuFieldQualificationService implements InlineMenuFieldQuali
    * @param field - The field to validate
    */
   isFieldForCardExpirationDate = (field: AutofillField): boolean => {
-    if (
-      this.fieldContainsAutocompleteValues(field, this.creditCardExpirationDateAutocompleteValue)
-    ) {
+    if (hasAutocompleteToken(field, this.creditCardExpirationDateAutocompleteValue)) {
       return true;
     }
 
@@ -657,9 +639,7 @@ export class InlineMenuFieldQualificationService implements InlineMenuFieldQuali
    * @param field - The field to validate
    */
   isFieldForCardExpirationMonth = (field: AutofillField): boolean => {
-    if (
-      this.fieldContainsAutocompleteValues(field, this.creditCardExpirationMonthAutocompleteValue)
-    ) {
+    if (hasAutocompleteToken(field, this.creditCardExpirationMonthAutocompleteValue)) {
       return true;
     }
 
@@ -676,9 +656,7 @@ export class InlineMenuFieldQualificationService implements InlineMenuFieldQuali
    * @param field - The field to validate
    */
   isFieldForCardExpirationYear = (field: AutofillField): boolean => {
-    if (
-      this.fieldContainsAutocompleteValues(field, this.creditCardExpirationYearAutocompleteValue)
-    ) {
+    if (hasAutocompleteToken(field, this.creditCardExpirationYearAutocompleteValue)) {
       return true;
     }
 
@@ -695,7 +673,7 @@ export class InlineMenuFieldQualificationService implements InlineMenuFieldQuali
    * @param field - The field to validate
    */
   isFieldForCardCvv = (field: AutofillField): boolean => {
-    if (this.fieldContainsAutocompleteValues(field, this.creditCardCvvAutocompleteValue)) {
+    if (hasAutocompleteToken(field, this.creditCardCvvAutocompleteValue)) {
       return true;
     }
 
@@ -712,9 +690,7 @@ export class InlineMenuFieldQualificationService implements InlineMenuFieldQuali
    * @param field - The field to validate
    */
   isFieldForIdentityTitle = (field: AutofillField): boolean => {
-    if (
-      this.fieldContainsAutocompleteValues(field, this.identityHonorificPrefixAutocompleteValue)
-    ) {
+    if (hasAutocompleteToken(field, this.identityHonorificPrefixAutocompleteValue)) {
       return true;
     }
 
@@ -731,7 +707,7 @@ export class InlineMenuFieldQualificationService implements InlineMenuFieldQuali
    * @param field
    */
   isFieldForIdentityFirstName = (field: AutofillField): boolean => {
-    if (this.fieldContainsAutocompleteValues(field, this.identityFirstNameAutocompleteValue)) {
+    if (hasAutocompleteToken(field, this.identityFirstNameAutocompleteValue)) {
       return true;
     }
 
@@ -748,7 +724,7 @@ export class InlineMenuFieldQualificationService implements InlineMenuFieldQuali
    * @param field - The field to validate
    */
   isFieldForIdentityMiddleName = (field: AutofillField): boolean => {
-    if (this.fieldContainsAutocompleteValues(field, this.identityMiddleNameAutocompleteValue)) {
+    if (hasAutocompleteToken(field, this.identityMiddleNameAutocompleteValue)) {
       return true;
     }
 
@@ -765,7 +741,7 @@ export class InlineMenuFieldQualificationService implements InlineMenuFieldQuali
    * @param field - The field to validate
    */
   isFieldForIdentityLastName = (field: AutofillField): boolean => {
-    if (this.fieldContainsAutocompleteValues(field, this.identityLastNameAutocompleteValue)) {
+    if (hasAutocompleteToken(field, this.identityLastNameAutocompleteValue)) {
       return true;
     }
 
@@ -782,7 +758,7 @@ export class InlineMenuFieldQualificationService implements InlineMenuFieldQuali
    * @param field - The field to validate
    */
   isFieldForIdentityFullName = (field: AutofillField): boolean => {
-    if (this.fieldContainsAutocompleteValues(field, this.identityFullNameAutocompleteValue)) {
+    if (hasAutocompleteToken(field, this.identityFullNameAutocompleteValue)) {
       return true;
     }
 
@@ -799,7 +775,7 @@ export class InlineMenuFieldQualificationService implements InlineMenuFieldQuali
    * @param field - The field to validate
    */
   isFieldForIdentityAddress1 = (field: AutofillField): boolean => {
-    if (this.fieldContainsAutocompleteValues(field, this.identityAddressLine1AutocompleteValue)) {
+    if (hasAutocompleteToken(field, this.identityAddressLine1AutocompleteValue)) {
       return true;
     }
 
@@ -819,7 +795,7 @@ export class InlineMenuFieldQualificationService implements InlineMenuFieldQuali
    * @param field - The field to validate
    */
   isFieldForIdentityAddress2 = (field: AutofillField): boolean => {
-    if (this.fieldContainsAutocompleteValues(field, this.identityAddressLine2AutocompleteValue)) {
+    if (hasAutocompleteToken(field, this.identityAddressLine2AutocompleteValue)) {
       return true;
     }
 
@@ -836,7 +812,7 @@ export class InlineMenuFieldQualificationService implements InlineMenuFieldQuali
    * @param field - The field to validate
    */
   isFieldForIdentityAddress3 = (field: AutofillField): boolean => {
-    if (this.fieldContainsAutocompleteValues(field, this.identityAddressLine3AutocompleteValue)) {
+    if (hasAutocompleteToken(field, this.identityAddressLine3AutocompleteValue)) {
       return true;
     }
 
@@ -853,7 +829,7 @@ export class InlineMenuFieldQualificationService implements InlineMenuFieldQuali
    * @param field - The field to validate
    */
   isFieldForIdentityCity = (field: AutofillField): boolean => {
-    if (this.fieldContainsAutocompleteValues(field, this.identityAddressCityAutocompleteValue)) {
+    if (hasAutocompleteToken(field, this.identityAddressCityAutocompleteValue)) {
       return true;
     }
 
@@ -870,7 +846,7 @@ export class InlineMenuFieldQualificationService implements InlineMenuFieldQuali
    * @param field - The field to validate
    */
   isFieldForIdentityState = (field: AutofillField): boolean => {
-    if (this.fieldContainsAutocompleteValues(field, this.identityAddressStateAutocompleteValue)) {
+    if (hasAutocompleteToken(field, this.identityAddressStateAutocompleteValue)) {
       return true;
     }
 
@@ -887,7 +863,7 @@ export class InlineMenuFieldQualificationService implements InlineMenuFieldQuali
    * @param field - The field to validate
    */
   isFieldForIdentityPostalCode = (field: AutofillField): boolean => {
-    if (this.fieldContainsAutocompleteValues(field, this.identityPostalCodeAutocompleteValue)) {
+    if (hasAutocompleteToken(field, this.identityPostalCodeAutocompleteValue)) {
       return true;
     }
 
@@ -904,7 +880,7 @@ export class InlineMenuFieldQualificationService implements InlineMenuFieldQuali
    * @param field - The field to validate
    */
   isFieldForIdentityCountry = (field: AutofillField): boolean => {
-    if (this.fieldContainsAutocompleteValues(field, this.identityCountryAutocompleteValues)) {
+    if (hasAutocompleteToken(field, this.identityCountryAutocompleteValues)) {
       return true;
     }
 
@@ -921,7 +897,7 @@ export class InlineMenuFieldQualificationService implements InlineMenuFieldQuali
    * @param field - The field to validate
    */
   isFieldForIdentityCompany = (field: AutofillField): boolean => {
-    if (this.fieldContainsAutocompleteValues(field, this.identityCompanyAutocompleteValue)) {
+    if (hasAutocompleteToken(field, this.identityCompanyAutocompleteValue)) {
       return true;
     }
 
@@ -938,7 +914,7 @@ export class InlineMenuFieldQualificationService implements InlineMenuFieldQuali
    * @param field - The field to validate
    */
   isFieldForIdentityPhone = (field: AutofillField): boolean => {
-    if (this.fieldContainsAutocompleteValues(field, this.identityPhoneAutocompleteValue)) {
+    if (hasAutocompleteToken(field, this.identityPhoneAutocompleteValue)) {
       return true;
     }
 
@@ -960,7 +936,7 @@ export class InlineMenuFieldQualificationService implements InlineMenuFieldQuali
     }
 
     if (
-      this.fieldContainsAutocompleteValues(field, this.emailAutocompleteValue) ||
+      hasAutocompleteToken(field, this.emailAutocompleteValue) ||
       field.type === "email" ||
       field.htmlName === "email"
     ) {
@@ -980,7 +956,7 @@ export class InlineMenuFieldQualificationService implements InlineMenuFieldQuali
    * @param field - The field to validate
    */
   isFieldForIdentityUsername = (field: AutofillField): boolean => {
-    if (this.fieldContainsAutocompleteValues(field, this.usernameAutocompleteValue)) {
+    if (hasAutocompleteToken(field, this.usernameAutocompleteValue)) {
       return true;
     }
 
@@ -1060,7 +1036,7 @@ export class InlineMenuFieldQualificationService implements InlineMenuFieldQuali
    */
   isCurrentPasswordField = (field: AutofillField): boolean => {
     if (
-      this.fieldContainsAutocompleteValues(field, this.newPasswordAutoCompleteValue) ||
+      hasAutocompleteToken(field, AutoFillConstants.AutocompleteNewPassword) ||
       (!this.hasCurrentPasswordAutocomplete(field) &&
         fieldContainsKeyword(field, AutoFillConstants.AccountCreationFieldKeywords))
     ) {
@@ -1076,7 +1052,7 @@ export class InlineMenuFieldQualificationService implements InlineMenuFieldQuali
    * @param field - The field to validate
    */
   isUpdateCurrentPasswordField = (field: AutofillField): boolean => {
-    if (this.fieldContainsAutocompleteValues(field, this.newPasswordAutoCompleteValue)) {
+    if (hasAutocompleteToken(field, AutoFillConstants.AutocompleteNewPassword)) {
       return false;
     }
 
@@ -1092,7 +1068,7 @@ export class InlineMenuFieldQualificationService implements InlineMenuFieldQuali
    * @param field - The field to validate
    */
   isNewPasswordField = (field: AutofillField): boolean => {
-    if (this.fieldContainsAutocompleteValues(field, this.currentPasswordAutocompleteValue)) {
+    if (hasAutocompleteToken(field, AutoFillConstants.AutocompleteCurrentPassword)) {
       return false;
     }
 
@@ -1118,66 +1094,8 @@ export class InlineMenuFieldQualificationService implements InlineMenuFieldQuali
       return false;
     }
 
-    return isInputPasswordType || this.isLikePasswordField(field);
+    return isInputPasswordType || isLikePasswordField(field);
   };
-
-  /**
-   * Validates the provided field as a field to indicate if the
-   * field potentially acts as a password field.
-   *
-   * @param field - The field to validate
-   */
-  private isLikePasswordField(field: AutofillField): boolean {
-    if (field.type !== "text") {
-      return false;
-    }
-
-    // WHATWG autofill tokens. Catches sites with a show password toggle
-    // that flips the type to text while preserving autocomplete.
-    if (
-      AutofillService.autoCompleteTypeIncludesToken(
-        field.autoCompleteType,
-        AutoFillConstants.AutocompleteCurrentPassword,
-      ) ||
-      AutofillService.autoCompleteTypeIncludesToken(
-        field.autoCompleteType,
-        AutoFillConstants.AutocompleteNewPassword,
-      )
-    ) {
-      return true;
-    }
-
-    const testedValues = [
-      field.htmlID,
-      field.htmlName,
-      field.placeholder,
-      field["label-aria"],
-      field["label-tag"],
-      field["label-top"],
-    ];
-    for (let i = 0; i < testedValues.length; i++) {
-      const attributeValueToMatch = testedValues[i];
-
-      if (typeof attributeValueToMatch !== "string" || !attributeValueToMatch) {
-        continue;
-      }
-
-      if (this.valueIsLikePassword(attributeValueToMatch)) {
-        return true;
-      }
-    }
-
-    return false;
-  }
-
-  /**
-   * Validates the provided value to indicate if the value is like a password.
-   *
-   * @param value - The value to validate
-   */
-  private valueIsLikePassword(value: string): boolean {
-    return valueIsLikePassword(value);
-  }
 
   /**
    * Validates whether the provided field is a TOTP field.
@@ -1189,7 +1107,7 @@ export class InlineMenuFieldQualificationService implements InlineMenuFieldQuali
       return false;
     }
 
-    if (this.fieldContainsAutocompleteValues(field, this.totpFieldAutocompleteValue)) {
+    if (hasAutocompleteToken(field, this.totpFieldAutocompleteValue)) {
       return true;
     }
 
@@ -1302,40 +1220,11 @@ export class InlineMenuFieldQualificationService implements InlineMenuFieldQuali
   }
 
   /**
-   * Separates the provided field data into space-separated values and checks if any
-   * of the values are present in the provided set of autocomplete values.
-   *
-   * @param autofillFieldData - The field autocomplete value to validate
-   * @param compareValues - The set of autocomplete values to check against
-   */
-  private fieldContainsAutocompleteValues(
-    autofillFieldData: AutofillField,
-    compareValues: string | Set<string>,
-  ) {
-    const fieldAutocompleteValue = autofillFieldData.autoCompleteType;
-    if (!fieldAutocompleteValue || typeof fieldAutocompleteValue !== "string") {
-      return false;
-    }
-
-    if (typeof compareValues === "string") {
-      return AutofillService.autoCompleteTypeIncludesToken(fieldAutocompleteValue, compareValues);
-    }
-
-    for (const token of compareValues) {
-      if (AutofillService.autoCompleteTypeIncludesToken(fieldAutocompleteValue, token)) {
-        return true;
-      }
-    }
-
-    return false;
-  }
-
-  /**
    * Validates the provided field has `current-password` attribute
    *
    * * @param field - The field to validate
    */
   hasCurrentPasswordAutocomplete = (field: AutofillField): boolean => {
-    return this.fieldContainsAutocompleteValues(field, this.currentPasswordAutocompleteValue);
+    return hasAutocompleteToken(field, AutoFillConstants.AutocompleteCurrentPassword);
   };
 }

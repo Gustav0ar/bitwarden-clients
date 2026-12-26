@@ -5181,35 +5181,6 @@ describe("AutofillService", () => {
       jest.spyOn(AutofillService, "forCustomFieldsOnly");
     });
 
-    describe("AutofillService.autoCompleteTypeIncludesToken", () => {
-      it("returns true when the token appears among space-separated autocomplete tokens", () => {
-        expect(
-          AutofillService.autoCompleteTypeIncludesToken(
-            "section-login current-password",
-            AutoFillConstants.AutocompleteCurrentPassword,
-          ),
-        ).toBe(true);
-      });
-
-      it("is case-insensitive and trims whitespace", () => {
-        expect(
-          AutofillService.autoCompleteTypeIncludesToken(
-            "  Section-Login CURRENT-PASSWORD ",
-            AutoFillConstants.AutocompleteCurrentPassword,
-          ),
-        ).toBe(true);
-      });
-
-      it("does not treat a substring inside one token as a match", () => {
-        expect(
-          AutofillService.autoCompleteTypeIncludesToken(
-            "not-new-password-token",
-            AutoFillConstants.AutocompleteNewPassword,
-          ),
-        ).toBe(false);
-      });
-    });
-
     it("returns an empty array if passed a field that is a `span` element", () => {
       const customField = createAutofillFieldMock({ tagName: "span" });
       pageDetails.fields = [customField];

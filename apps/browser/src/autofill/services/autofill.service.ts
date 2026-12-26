@@ -60,10 +60,11 @@ import AutofillScript from "../models/autofill-script";
 import { AUTOFILL_DENIED, FillOccurred, FillResult } from "../types/fill-result";
 import {
   fieldContainsKeyword,
+  hasAutocompleteToken,
+  isLikePasswordField,
   isContextualLoginIdentifierField,
   isNonLoginUsernameField,
   KeywordMatchMode,
-  valueIsLikePassword,
 } from "../utils/qualification";
 
 import { AutofillLifecycleService } from "./abstractions/autofill-lifecycle.service";
@@ -2079,10 +2080,7 @@ export default class AutofillService implements AutofillServiceInterface {
         "password",
         ...AutoFillConstants.ExcludedAutofillTypes,
       ]) ||
-      (field.autoCompleteType != null &&
-        [...AutoFillConstants.ExcludedIdentityAutocompleteTypes].some((excludedToken) =>
-          AutofillService.autoCompleteTypeIncludesToken(field.autoCompleteType, excludedToken),
-        )) ||
+      hasAutocompleteToken(field, AutoFillConstants.ExcludedIdentityAutocompleteTypes) ||
       !field.viewable
     );
   }
@@ -2706,10 +2704,6 @@ export default class AutofillService implements AutofillServiceInterface {
     }
   }
 
-  static valueIsLikePassword(value: string) {
-    return valueIsLikePassword(value);
-  }
-
   static fieldHasDisqualifyingAttributeValue(field: AutofillField) {
     const checkedAttributeValues = [field.htmlID, field.htmlName, field.placeholder];
     let valueIsOnExclusionList = false;
@@ -2746,10 +2740,7 @@ export default class AutofillService implements AutofillServiceInterface {
     }
 
     const isCurrentPassword = (f: AutofillField) =>
-      AutofillService.autoCompleteTypeIncludesToken(
-        f.autoCompleteType,
-        AutoFillConstants.AutocompleteCurrentPassword,
-      );
+      hasAutocompleteToken(f, AutoFillConstants.AutocompleteCurrentPassword);
 
     const excluded = new Set<string>();
     for (const [, passwordFields] of passwordFieldsByForm) {
@@ -2809,56 +2800,13 @@ export default class AutofillService implements AutofillServiceInterface {
         return;
       }
 
-      const isLikePassword = () => {
-        if (f.type !== "text") {
-          return false;
-        }
-
-        // WHATWG autofill tokens. Catches sites with a show password toggle
-        // that flips the type to text while preserving autocomplete. The
-        // downstream fillNewPassword guard still filters new-password fields.
-        if (
-          AutofillService.autoCompleteTypeIncludesToken(
-            f.autoCompleteType,
-            AutoFillConstants.AutocompleteCurrentPassword,
-          ) ||
-          AutofillService.autoCompleteTypeIncludesToken(
-            f.autoCompleteType,
-            AutoFillConstants.AutocompleteNewPassword,
-          )
-        ) {
-          return true;
-        }
-
-        const testedValues = [
-          f.htmlID,
-          f.htmlName,
-          f.placeholder,
-          f["label-aria"],
-          f["label-tag"],
-          f["label-top"],
-        ];
-        for (let i = 0; i < testedValues.length; i++) {
-          const value = testedValues[i];
-          if (value != null && AutofillService.valueIsLikePassword(value)) {
-            return true;
-          }
-        }
-
-        return false;
-      };
-
       if (
         !f.disabled &&
         (canBeReadOnly || !f.readonly) &&
-        (isPassword || isLikePassword()) &&
+        (isPassword || isLikePasswordField(f)) &&
         (canBeHidden || f.viewable) &&
         (!mustBeEmpty || f.value == null || f.value.trim() === "") &&
-        (fillNewPassword ||
-          !AutofillService.autoCompleteTypeIncludesToken(
-            f.autoCompleteType,
-            AutoFillConstants.AutocompleteNewPassword,
-          )) &&
+        (fillNewPassword || !hasAutocompleteToken(f, AutoFillConstants.AutocompleteNewPassword)) &&
         !excludedPasswordFieldOpids.has(f.opid)
       ) {
         arr.push(f);
@@ -3174,27 +3122,6 @@ export default class AutofillService implements AutofillServiceInterface {
     }
 
     return fieldVal.toLowerCase() === name;
-  }
-
-  /**
-   * True if `autoCompleteType` includes `token` as a space-separated autocomplete token.
-   * Handles compound tokens such as `section-login current-password`.
-   */
-  static autoCompleteTypeIncludesToken(
-    autoCompleteType: string | null | undefined,
-    token: string,
-  ): boolean {
-    if (autoCompleteType == null || typeof autoCompleteType !== "string") {
-      return false;
-    }
-
-    const normalizedToken = token.trim().toLowerCase();
-    if (!normalizedToken) {
-      return false;
-    }
-
-    const parts = autoCompleteType.trim().toLowerCase().split(/\s+/);
-    return parts.includes(normalizedToken);
   }
 
   /**

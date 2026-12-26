@@ -8,6 +8,7 @@ import {
   classifyHeadings,
   fieldContainsKeyword,
   formContainsKeyword,
+  hasAutocompleteToken,
   isNonLoginUsernameField,
   isAmbiguousFieldNonLogin,
   KeywordMatchMode,
@@ -42,6 +43,16 @@ function neutralForm(overrides = {}) {
     ...overrides,
   });
 }
+
+describe("hasAutocompleteToken", () => {
+  it.each([
+    ["section-login current-password", "current-password", true],
+    ["  Section-Login CURRENT-PASSWORD ", "current-password", true],
+    ["not-new-password-token", "new-password", false],
+  ] as const)("matches %s against %s", (autoCompleteType, token, expected) => {
+    expect(hasAutocompleteToken({ autoCompleteType }, token)).toBe(expected);
+  });
+});
 
 describe("fieldContainsKeyword", () => {
   it("returns false if the field has no matching attribute values", () => {
