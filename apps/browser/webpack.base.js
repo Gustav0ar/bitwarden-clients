@@ -51,6 +51,11 @@ module.exports.buildConfig = function buildConfig(params) {
 
   const { ENV, manifestVersion, browser } = module.exports.getEnv(params);
 
+  const standaloneLinuxBiometrics =
+    browser === "chrome" &&
+    manifestVersion === 3 &&
+    process.env.BW_STANDALONE_LINUX_BIOMETRICS === "true";
+
   console.log(`Building Manifest Version ${manifestVersion} app - ${params.configName} version`);
 
   const envConfig = configurator.load(ENV, process.env.CHANNEL);
@@ -137,13 +142,7 @@ module.exports.buildConfig = function buildConfig(params) {
     new webpack.DefinePlugin({
       "process.env": {
         ENV: JSON.stringify(ENV),
-        BW_STANDALONE_LINUX_BIOMETRICS: JSON.stringify(
-          browser === "chrome" &&
-            manifestVersion === 3 &&
-            process.env.BW_STANDALONE_LINUX_BIOMETRICS === "true"
-            ? "true"
-            : "false",
-        ),
+        BW_STANDALONE_LINUX_BIOMETRICS: JSON.stringify(String(standaloneLinuxBiometrics)),
         BW_INCLUDE_CONTENT_SCRIPT_MEASUREMENTS: JSON.stringify(
           process.env.BW_INCLUDE_CONTENT_SCRIPT_MEASUREMENTS === "true",
         ),
@@ -357,7 +356,12 @@ module.exports.buildConfig = function buildConfig(params) {
       minimize: ENV !== "development",
       minimizer: [
         new TerserPlugin({
-          exclude: [/content\/.*/, /notification\/.*/, /overlay\/.*/],
+          // Only the local standalone build minifies the autofill scripts injected into pages.
+          exclude: [
+            standaloneLinuxBiometrics ? /^content\/(?!bootstrap-autofill)/ : /^content\//,
+            /^notification\//,
+            /^overlay\//,
+          ],
           terserOptions: {
             // Replicate Angular CLI behaviour
             compress: {

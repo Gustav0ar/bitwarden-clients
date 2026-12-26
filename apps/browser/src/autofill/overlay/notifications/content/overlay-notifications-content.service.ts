@@ -1,6 +1,5 @@
 import { EVENTS } from "@bitwarden/common/autofill/constants";
 
-import { BrowserApi } from "../../../../platform/browser/browser-api";
 import {
   NotificationBarIframeInitData,
   NotificationType,
@@ -60,7 +59,7 @@ export class OverlayNotificationsContentService implements OverlayNotificationsC
   };
 
   constructor() {
-    this.extensionOrigin = BrowserApi.getRuntimeURL("")?.slice(0, -1);
+    this.extensionOrigin = chrome.runtime.getURL("")?.slice(0, -1);
     void sendExtensionMessage("checkNotificationQueue");
   }
 
@@ -204,7 +203,7 @@ export class OverlayNotificationsContentService implements OverlayNotificationsC
     this.notificationBarIframeElement = globalThis.document.createElement("iframe");
     this.notificationBarIframeElement.id = "bit-notification-bar-iframe";
     const parentOrigin = globalThis.location.origin;
-    const iframeUrl = new URL(BrowserApi.getRuntimeURL("notification/bar.html"));
+    const iframeUrl = new URL(chrome.runtime.getURL("notification/bar.html"));
     iframeUrl.searchParams.set("parentOrigin", parentOrigin);
     this.notificationBarIframeElement.src = iframeUrl.toString();
     this.notificationBarIframeElement.setAttribute("credentialless", "");

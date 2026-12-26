@@ -132,4 +132,4 @@ Build-time gating closes that surface. In production, the flag is the literal `f
 
 ### What the gate does not do
 
-Content scripts are excluded from Terser minification (`webpack.base.js`), so the dead branches survive in the production bundle as dead code. If the content-script Terser exclusion is ever revisited, those branches would be stripped automatically and the instrumented code paths would cease to exist in production at all.
+Standard builds exclude content scripts from Terser minification, so disabled instrumentation remains as dead code. The standalone Linux production build minifies the autofill bootstrap scripts, allowing Terser to remove those branches.
