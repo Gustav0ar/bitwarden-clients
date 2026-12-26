@@ -107,7 +107,10 @@ export class VaultPopupItemsService {
   private _otherAutoFillTypes$: Observable<CipherType[]> = combineLatest([
     this.vaultSettingsService.showCardsCurrentTab$,
     this.vaultSettingsService.showIdentitiesCurrentTab$,
-    this.vaultPopupAutofillService.nonLoginCipherTypesOnPage$,
+    // Do not block initial vault rendering on active-tab content-script scanning + 50ms debounce.
+    this.vaultPopupAutofillService.nonLoginCipherTypesOnPage$.pipe(
+      startWith({ [CipherType.Card]: false, [CipherType.Identity]: false }),
+    ),
   ]).pipe(
     map(([showCardsSettingEnabled, showIdentitiesSettingEnabled, nonLoginCipherTypesOnPage]) => {
       const showCards = showCardsSettingEnabled || nonLoginCipherTypesOnPage[CipherType.Card];

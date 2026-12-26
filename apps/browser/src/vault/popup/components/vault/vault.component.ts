@@ -449,7 +449,7 @@ export class VaultComponent implements OnInit, OnDestroy {
       this.introCarouselService.introCarouselState$,
     );
 
-    await this.introCarouselService.setIntroCarouselDismissed();
+    void this.introCarouselService.setIntroCarouselDismissed();
 
     this.cipherService
       .failedToDecryptCiphers$(this.activeUserId)
@@ -514,9 +514,9 @@ export class VaultComponent implements OnInit, OnDestroy {
         takeUntilDestroyed(this.destroyRef),
       )
       .subscribe();
-    await this.vaultItemsTransferService.enforceOrganizationDataOwnership(this.activeUserId);
-
     this.readySubject.next(true);
+
+    await this.vaultItemsTransferService.enforceOrganizationDataOwnership(this.activeUserId);
 
     await this.openNewExperienceDialog(this.activeUserId, onboardingWelcomeDismissed);
   }

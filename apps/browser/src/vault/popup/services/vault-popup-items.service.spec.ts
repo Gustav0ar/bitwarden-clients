@@ -1,7 +1,16 @@
 import { computed, signal, WritableSignal } from "@angular/core";
 import { TestBed } from "@angular/core/testing";
 import { mock } from "jest-mock-extended";
-import { BehaviorSubject, firstValueFrom, of, take, timeout } from "rxjs";
+import {
+  BehaviorSubject,
+  defer,
+  firstValueFrom,
+  Observable,
+  of,
+  Subject,
+  take,
+  timeout,
+} from "rxjs";
 
 import { CollectionService } from "@bitwarden/admin-console/common";
 import { OrganizationService } from "@bitwarden/common/admin-console/abstractions/organization/organization.service.abstraction";
@@ -63,6 +72,10 @@ describe("VaultPopupItemsService", () => {
   let ciphersSubject: BehaviorSubject<Record<CipherId, CipherData>>;
   let localDataSubject: BehaviorSubject<Record<CipherId, LocalData>>;
   let failedToDecryptCiphersSubject: BehaviorSubject<CipherView[]>;
+  let nonLoginCipherTypesOnPage$: Observable<{
+    [CipherType.Card]: boolean;
+    [CipherType.Identity]: boolean;
+  }>;
 
   const cipherServiceMock = mock<CipherService>();
   const vaultSettingsServiceMock = mock<VaultSettingsService>();
@@ -136,10 +149,11 @@ describe("VaultPopupItemsService", () => {
       url: "https://example.com",
     } as chrome.tabs.Tab);
 
-    vaultAutofillServiceMock.nonLoginCipherTypesOnPage$ = new BehaviorSubject({
+    nonLoginCipherTypesOnPage$ = new BehaviorSubject({
       [CipherType.Card]: true,
       [CipherType.Identity]: true,
     });
+    vaultAutofillServiceMock.nonLoginCipherTypesOnPage$ = defer(() => nonLoginCipherTypesOnPage$);
 
     mockOrg = {
       id: "org1",
@@ -341,6 +355,39 @@ describe("VaultPopupItemsService", () => {
         expect(ciphers.length).toBe(1);
         done();
       });
+    });
+
+    it("should emit immediately before nonLoginCipherTypesOnPage$ resolves and update when it emits", async () => {
+      const pendingTypes$ = new Subject<{
+        [CipherType.Card]: boolean;
+        [CipherType.Identity]: boolean;
+      }>();
+      nonLoginCipherTypesOnPage$ = pendingTypes$;
+
+      const loadingTracker = new ObservableTracker(service.loading$);
+      const favoriteTracker = new ObservableTracker(service.favoriteCiphers$);
+      const autoFillTracker = new ObservableTracker(service.autoFillCiphers$);
+
+      await Promise.all([
+        autoFillTracker.pauseUntilReceived(1),
+        favoriteTracker.pauseUntilReceived(1),
+      ]);
+
+      expect(loadingTracker.emissions).toEqual([true, false]);
+      expect(cipherServiceMock.filterCiphersForUrl).toHaveBeenLastCalledWith(
+        expect.anything(),
+        "https://example.com",
+        [],
+      );
+
+      pendingTypes$.next({ [CipherType.Card]: true, [CipherType.Identity]: false });
+      await autoFillTracker.pauseUntilReceived(2);
+
+      expect(cipherServiceMock.filterCiphersForUrl).toHaveBeenLastCalledWith(
+        expect.anything(),
+        "https://example.com",
+        [CipherType.Card],
+      );
     });
   });
 

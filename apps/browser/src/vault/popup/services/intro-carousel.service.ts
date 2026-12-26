@@ -29,6 +29,8 @@ export class IntroCarouselService {
   constructor(private stateProvider: StateProvider) {}
 
   async setIntroCarouselDismissed(): Promise<void> {
-    await this.introCarouselState.update(() => true);
+    await this.introCarouselState.update(() => true, {
+      shouldUpdate: (dismissed) => !dismissed,
+    });
   }
 }
