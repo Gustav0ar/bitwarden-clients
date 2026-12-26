@@ -139,5 +139,113 @@ describe("ChromeStorageApiService", () => {
 
       await expect(async () => await service.get("test")).rejects.toThrow("Test Error");
     });
+
+    it("batches concurrent get calls within the same microtask into one storage call", async () => {
+      store["a"] = objToStore({ v: 1 });
+      store["b"] = objToStore({ v: 2 });
+      getMock.mockClear();
+      getMock.mockImplementation((keys, callback) => {
+        const keyList = Array.isArray(keys) ? keys : [keys];
+        const out: Record<string, unknown> = {};
+        for (const k of keyList) {
+          out[k] = store[k];
+        }
+        callback(out);
+      });
+
+      const [a, b, missing] = await Promise.all([
+        service.get("a"),
+        service.get("b"),
+        service.get("missing"),
+      ]);
+
+      expect(getMock).toHaveBeenCalledTimes(1);
+      expect(getMock).toHaveBeenCalledWith(["a", "b", "missing"], expect.any(Function));
+      expect(a).toEqual({ v: 1 });
+      expect(b).toEqual({ v: 2 });
+      expect(missing).toBeNull();
+    });
+  });
+
+  describe("prefetchKeys", () => {
+    let getMock: jest.Mock;
+    let setMock: jest.Mock;
+    let onChangedListeners: Set<(changes: Record<string, chrome.storage.StorageChange>) => void>;
+    let fakeArea: chrome.storage.StorageArea;
+
+    beforeEach(() => {
+      onChangedListeners = new Set();
+      getMock = jest.fn((keys, callback) => {
+        const keyList = Array.isArray(keys) ? keys : [keys];
+        const out: Record<string, unknown> = {};
+        for (const k of keyList) {
+          out[k] = store[k];
+        }
+        callback(out);
+      });
+      setMock = jest.fn((data, callback) => {
+        Object.assign(store, data);
+        callback();
+      });
+      fakeArea = {
+        get: getMock,
+        set: setMock,
+        remove: jest.fn((k, cb) => {
+          delete store[k];
+          cb();
+        }),
+        onChanged: {
+          addListener: jest.fn((fn) => onChangedListeners.add(fn)),
+          removeListener: jest.fn((fn) => onChangedListeners.delete(fn)),
+        },
+      } as unknown as chrome.storage.StorageArea;
+      service = new TestChromeStorageApiService(fakeArea);
+    });
+
+    it("serves prefetched keys once without extra storage reads and invalidates on write", async () => {
+      store["stateVersion"] = 87;
+      store["alpha"] = objToStore("first");
+      store["beta"] = objToStore("second");
+
+      AbstractChromeStorageService.prefetchKeys(fakeArea, ["stateVersion", "alpha", "beta"], {
+        requiredStateVersion: 87,
+      });
+      expect(getMock).toHaveBeenCalledTimes(1);
+
+      expect(await service.get("alpha")).toBe("first");
+      expect(getMock).toHaveBeenCalledTimes(1);
+
+      // Saving invalidates unread prefetched entry so subsequent reads see the new value.
+      await service.save("beta", "updated");
+      expect(await service.get("beta")).toBe("updated");
+      expect(getMock).toHaveBeenCalledTimes(2);
+    });
+
+    it("discards prefetched values when stateVersion is below requiredStateVersion", async () => {
+      store["stateVersion"] = 86;
+      store["alpha"] = objToStore("stale");
+
+      AbstractChromeStorageService.prefetchKeys(fakeArea, ["stateVersion", "alpha"], {
+        requiredStateVersion: 87,
+      });
+      expect(getMock).toHaveBeenCalledTimes(1);
+
+      store["alpha"] = objToStore("migrated");
+      expect(await service.get("alpha")).toBe("migrated");
+      expect(getMock).toHaveBeenCalledTimes(2);
+    });
+
+    it("invalidates unread prefetched keys when storage onChanged fires", async () => {
+      store["alpha"] = objToStore("old");
+
+      AbstractChromeStorageService.prefetchKeys(fakeArea, ["alpha"]);
+      store["alpha"] = objToStore("changed");
+      for (const listener of onChangedListeners) {
+        listener({ alpha: { newValue: store["alpha"] } });
+      }
+
+      expect(await service.get("alpha")).toBe("changed");
+      expect(getMock).toHaveBeenCalledTimes(2);
+    });
   });
 });

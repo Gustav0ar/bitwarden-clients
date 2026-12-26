@@ -6,6 +6,7 @@ import { ConfigService } from "@bitwarden/common/platform/abstractions/config/co
 import { I18nService } from "@bitwarden/common/platform/abstractions/i18n.service";
 import { LogService } from "@bitwarden/common/platform/abstractions/log.service";
 import { PlatformUtilsService } from "@bitwarden/common/platform/abstractions/platform-utils.service";
+import { SdkLoadService } from "@bitwarden/common/platform/abstractions/sdk/sdk-load.service";
 import { SshKeyApi } from "@bitwarden/common/vault/models/api/ssh-key.api";
 import { SshKeyData } from "@bitwarden/common/vault/models/data/ssh-key.data";
 import { DialogService, ToastService } from "@bitwarden/components";
@@ -36,6 +37,7 @@ export class DefaultSshImportPromptService implements SshImportPromptService {
 
   async importSshKeyFromClipboard(): Promise<SshKeyData | null> {
     const key = await this.platformUtilsService.readFromClipboard();
+    await SdkLoadService.Ready;
 
     let isPasswordProtectedSshKey = false;
 

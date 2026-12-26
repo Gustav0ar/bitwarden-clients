@@ -14,6 +14,7 @@ import { limitPerformanceMeasurements } from "@bitwarden/logging";
 import { ForegroundUnlockService } from "../../key-management/unlock/foreground-unlock.service";
 import BrowserPopupUtils from "../../platform/browser/browser-popup-utils";
 import { PopupSizeService } from "../../platform/popup/layout/popup-size.service";
+import { registerAngularLocale } from "../../platform/popup/locales";
 import { PopupViewCacheService } from "../../platform/popup/view-cache/popup-view-cache.service";
 
 @Injectable()
@@ -38,15 +39,43 @@ export class InitService {
   init() {
     return async () => {
       limitPerformanceMeasurements();
-      await this.sdkLoadService.loadAndInit();
       this.unlockService.init();
-      // The background runs migrations independently of the popup's IPC connection.
-      await Promise.all([this.ipcService.init(), this.migrationRunner.waitForCompletion()]);
+
+      // Defer the 8 MB WASM SDK + IPC load until after the first painted frame so reading and
+      // compiling WASM never stalls initial popup render; every SDK consumer awaits
+      // `SdkLoadService.Ready`. Fall back to a 16ms timer if rAF is throttled.
+      let sdkStarted = false;
+      const startSdk = () => {
+        if (sdkStarted) {
+          return;
+        }
+        sdkStarted = true;
+        void this.sdkLoadService
+          .loadAndInit()
+          .then(() => this.ipcService.init())
+          .catch((error) => {
+            this.logService.error("Failed to initialize SDK or IPC", error);
+          });
+      };
+      const scheduleSdkAfterPaint = () => {
+        if (typeof requestAnimationFrame === "function") {
+          requestAnimationFrame(() => setTimeout(startSdk, 0));
+        }
+        setTimeout(startSdk, 16);
+      };
+
+      // Session-backed view cache does not depend on disk state migrations, so fetch both together.
+      await Promise.all([this.migrationRunner.waitForCompletion(), this.viewCacheService.init()]);
+
       await Promise.all([
-        this.i18nService.init(),
-        this.viewCacheService.init(),
+        this.i18nService
+          .init()
+          .then(() => registerAngularLocale(this.i18nService.translationLocale)),
         this.sizeService.init(),
       ]);
+      this.i18nService.locale$.subscribe((locale) => {
+        void registerAngularLocale(locale);
+      });
       this.twoFactorService.init();
 
       this.automationDriver.attachToGlobal(self);
@@ -54,6 +83,8 @@ export class InitService {
       const htmlEl = window.document.documentElement;
       this.themingService.applyThemeChangesTo(this.document);
       htmlEl.classList.add("locale_" + this.i18nService.translationLocale);
+
+      scheduleSdkAfterPaint();
 
       // Workaround for slow performance on external monitors on Chrome + MacOS
       // See: https://bugs.chromium.org/p/chromium/issues/detail?id=971701#c64

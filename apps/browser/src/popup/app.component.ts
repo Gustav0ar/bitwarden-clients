@@ -16,6 +16,7 @@ import {
   concatMap,
   filter,
   firstValueFrom,
+  from,
   map,
   of,
   Subject,
@@ -44,7 +45,7 @@ import { AnimationControlService } from "@bitwarden/common/platform/abstractions
 import { I18nService } from "@bitwarden/common/platform/abstractions/i18n.service";
 import { LogService } from "@bitwarden/common/platform/abstractions/log.service";
 import { PlatformUtilsService } from "@bitwarden/common/platform/abstractions/platform-utils.service";
-import { SdkService } from "@bitwarden/common/platform/abstractions/sdk/sdk.service";
+import { SdkLoadService } from "@bitwarden/common/platform/abstractions/sdk/sdk-load.service";
 import { MessageListener } from "@bitwarden/common/platform/messaging";
 import { SyncService } from "@bitwarden/common/platform/sync";
 import { UserId } from "@bitwarden/common/types/guid";
@@ -81,7 +82,6 @@ const ACTIVE_USER_SYNC_TIMEOUT_MS = 1_000;
 })
 export class AppComponent implements OnInit, OnDestroy {
   private compactModeService = inject(PopupCompactModeService);
-  private sdkService = inject(SdkService);
 
   private lastActivity: Date;
   private activeUserId: UserId;
@@ -91,8 +91,8 @@ export class AppComponent implements OnInit, OnDestroy {
 
   private destroy$ = new Subject<void>();
 
-  // Show a warning if the SDK is not available.
-  protected showSdkWarning = this.sdkService.client$.pipe(
+  // Show a warning if the WASM SDK failed to load without eagerly instantiating a client.
+  protected showSdkWarning = from(SdkLoadService.Ready).pipe(
     map(() => false),
     catchError(() => of(true)),
   );
@@ -136,13 +136,11 @@ export class AppComponent implements OnInit, OnDestroy {
     initPopupClosedListener();
 
     this.compactModeService.init();
-    await this.popupSizeService.setHeight();
 
     this.accountService.activeAccount$.pipe(takeUntil(this.destroy$)).subscribe((account) => {
       this.activeUserId = account?.id;
     });
 
-    await this.syncIfReturningFromCheckout();
     window.addEventListener("focus", this.onWindowFocus);
 
     this.authRequestAnsweringService.setupUnlockListenersForProcessingAuthRequests(this.destroy$);
@@ -294,6 +292,8 @@ export class AppComponent implements OnInit, OnDestroy {
       .subscribe((state) => {
         this.routerAnimations = state;
       });
+
+    await Promise.all([this.popupSizeService.setHeight(), this.syncIfReturningFromCheckout()]);
   }
 
   /**

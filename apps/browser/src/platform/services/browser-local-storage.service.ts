@@ -12,7 +12,74 @@ export default class BrowserLocalStorageService extends AbstractChromeStorageSer
   }
 
   override async get<T>(key: string): Promise<T> {
-    return await this.getWithRetries<T>(key, 0);
+    return await super.get<T>(key);
+  }
+
+  protected override flushPendingGets(): void {
+    const batch = this.takePendingGets();
+    if (batch == null) {
+      return;
+    }
+
+    const keys = Array.from(batch.keys());
+
+    if (this.chromeStorageApi == null) {
+      for (const [key, waiters] of batch.entries()) {
+        this.logService.warning(
+          `chrome.storage.local was not initialized while retrieving key '${key}'.`,
+        );
+        this.retryKeyWaiters(key, waiters);
+      }
+      return;
+    }
+
+    const requestKeys = keys.length === 1 ? keys[0] : keys;
+    this.chromeStorageApi.get(requestKeys, (store) => {
+      const lastError = chrome.runtime.lastError;
+      if (lastError || store == null) {
+        for (const [key, waiters] of batch.entries()) {
+          if (lastError) {
+            this.logService.warning(`Failed to get value for key '${key}'`, lastError);
+          } else {
+            this.logService.warning(`Store was empty while retrieving value for key '${key}'`);
+          }
+          this.retryKeyWaiters(key, waiters);
+        }
+        return;
+      }
+
+      for (const [key, waiters] of batch.entries()) {
+        const raw = store[key] as SerializedValue | undefined;
+        for (const waiter of waiters) {
+          waiter.resolve(this.processGetObject(raw));
+        }
+      }
+    });
+  }
+
+  private retryKeyWaiters(
+    key: string,
+    waiters: Array<{ resolve: (value: unknown) => void; reject: (reason?: unknown) => void }>,
+  ): void {
+    void this.retryAfterFailure(key, 1).then(
+      (value) => {
+        for (const waiter of waiters) {
+          waiter.resolve(value);
+        }
+      },
+      (error) => {
+        for (const waiter of waiters) {
+          waiter.reject(error);
+        }
+      },
+    );
+  }
+
+  private async retryAfterFailure<T>(key: string, retryNum: number): Promise<T> {
+    const WAIT_TIME = 200;
+    this.logService.warning(`Retrying attempt to get value for key '${key}' in ${WAIT_TIME}ms`);
+    await new Promise<void>((resolve) => setTimeout(resolve, WAIT_TIME));
+    return await this.getWithRetries<T>(key, retryNum);
   }
 
   /**

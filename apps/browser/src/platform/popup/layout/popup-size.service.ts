@@ -26,7 +26,15 @@ const POPUP_WIDTH_KEY_DEF = new KeyDefinition<PopupWidthOption>(POPUP_STYLE_DISK
 @Injectable({ providedIn: "root" })
 export class PopupSizeService {
   private static readonly LocalStorageKey = POPUP_WIDTH_STORAGE_KEY;
+  private static isInTabPromise: Promise<boolean> | null = null;
   private readonly state = inject(GlobalStateProvider).get(POPUP_WIDTH_KEY_DEF);
+
+  private static getIsInTab(): Promise<boolean> {
+    if (PopupSizeService.isInTabPromise == null) {
+      PopupSizeService.isInTabPromise = BrowserPopupUtils.isInTab();
+    }
+    return PopupSizeService.isInTabPromise;
+  }
 
   readonly width$: Observable<PopupWidthOption> = this.state.state$.pipe(
     map((state) => state ?? "default"),
@@ -45,7 +53,7 @@ export class PopupSizeService {
   }
 
   async setHeight() {
-    const isInChromeTab = await BrowserPopupUtils.isInTab();
+    const isInChromeTab = await PopupSizeService.getIsInTab();
 
     /**
      * To support both browser default zoom and system default zoom, we need to take into account
@@ -80,7 +88,6 @@ export class PopupSizeService {
   }
 
   private static async setStyle(width: PopupWidthOption) {
-    const isInTab = await BrowserPopupUtils.isInTab();
     const pxWidth = PopupWidthOptions[width] ?? PopupWidthOptions.default;
 
     if (BrowserPopupUtils.inPopout(window)) {
@@ -91,11 +98,15 @@ export class PopupSizeService {
       return;
     }
 
-    if (!BrowserPopupUtils.inPopup(window) || isInTab) {
+    if (!BrowserPopupUtils.inPopup(window)) {
       return;
     }
 
+    // Apply synchronously for toolbar popups to avoid layout shift, then clear if hosted in a tab.
     document.body.style.width = `${pxWidth}px`;
+    if (await PopupSizeService.getIsInTab()) {
+      document.body.style.width = "";
+    }
   }
 
   /**

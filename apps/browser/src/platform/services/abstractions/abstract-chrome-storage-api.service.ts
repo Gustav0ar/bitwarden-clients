@@ -38,10 +38,134 @@ export const objToStore = (obj: any) => {
   };
 };
 
+type PendingGet<T = unknown> = {
+  resolve: (value: T | null) => void;
+  reject: (reason?: unknown) => void;
+};
+
+type PrefetchState = {
+  pendingKeys: Set<string>;
+  values: Map<string, unknown> | null;
+  promise: Promise<void>;
+  cleanup: () => void;
+};
+
 export default abstract class AbstractChromeStorageService
   implements AbstractStorageService, ObservableStorageService
 {
+  private static readonly prefetches = new WeakMap<chrome.storage.StorageArea, PrefetchState>();
+
   updates$;
+  protected pendingGets = new Map<string, PendingGet[]>();
+  private flushScheduled = false;
+
+  /**
+   * Fires a single batched `chrome.storage.*.get(keys)` during popup startup before Angular
+   * bootstraps so sequential startup reads resolve immediately without IPC waterfalls.
+   * Each key is consumed at most once and invalidated immediately on any local write or `onChanged`.
+   */
+  static prefetchKeys(
+    storageArea: chrome.storage.StorageArea | undefined,
+    keys: readonly string[],
+    options?: { requiredStateVersion?: number },
+  ): void {
+    if (!storageArea || keys.length === 0) {
+      return;
+    }
+
+    AbstractChromeStorageService.clearPrefetch(storageArea);
+
+    const pendingKeys = new Set(keys);
+    const onChangedListener = (changes: Record<string, chrome.storage.StorageChange>) => {
+      for (const changedKey of Object.keys(changes)) {
+        pendingKeys.delete(changedKey);
+        state.values?.delete(changedKey);
+      }
+      if (pendingKeys.size === 0) {
+        state.cleanup();
+      }
+    };
+
+    const cleanup = () => {
+      pendingKeys.clear();
+      state.values?.clear();
+      storageArea.onChanged?.removeListener(onChangedListener);
+      if (AbstractChromeStorageService.prefetches.get(storageArea) === state) {
+        AbstractChromeStorageService.prefetches.delete(storageArea);
+      }
+    };
+
+    storageArea.onChanged?.addListener(onChangedListener);
+
+    let resolvePrefetch!: () => void;
+    const promise = new Promise<void>((resolve) => {
+      resolvePrefetch = resolve;
+    });
+
+    const state: PrefetchState = {
+      pendingKeys,
+      values: null,
+      promise,
+      cleanup,
+    };
+    AbstractChromeStorageService.prefetches.set(storageArea, state);
+
+    storageArea.get(Array.from(pendingKeys), (store) => {
+      if (chrome.runtime.lastError || store == null) {
+        cleanup();
+        resolvePrefetch();
+        return;
+      }
+
+      if (options?.requiredStateVersion != null) {
+        const rawVersion = store["stateVersion"] as number | SerializedValue | undefined;
+        const version =
+          rawVersion != null &&
+          typeof rawVersion === "object" &&
+          rawVersion[serializationIndicator] &&
+          typeof rawVersion.value === "string"
+            ? (JSON.parse(rawVersion.value) as number)
+            : (rawVersion as number | undefined);
+        if (typeof version !== "number" || version < options.requiredStateVersion) {
+          cleanup();
+          resolvePrefetch();
+          return;
+        }
+      }
+
+      const values = new Map<string, unknown>();
+      for (const key of pendingKeys) {
+        values.set(key, store[key]);
+      }
+      state.values = values;
+      if (pendingKeys.size === 0) {
+        cleanup();
+      }
+      resolvePrefetch();
+    });
+  }
+
+  private static clearPrefetch(storageArea: chrome.storage.StorageArea): void {
+    AbstractChromeStorageService.prefetches.get(storageArea)?.cleanup();
+  }
+
+  private static invalidatePrefetchedKey(
+    storageArea: chrome.storage.StorageArea | undefined,
+    key: string,
+  ): void {
+    if (!storageArea) {
+      return;
+    }
+    const state = AbstractChromeStorageService.prefetches.get(storageArea);
+    if (!state) {
+      return;
+    }
+    state.pendingKeys.delete(key);
+    state.values?.delete(key);
+    if (state.pendingKeys.size === 0) {
+      state.cleanup();
+    }
+  }
 
   constructor(protected chromeStorageApi: chrome.storage.StorageArea) {
     this.updates$ = fromChromeEvent(this.chromeStorageApi.onChanged).pipe(
@@ -76,18 +200,82 @@ export default abstract class AbstractChromeStorageService
   }
 
   async get<T>(key: string): Promise<T> {
-    return new Promise((resolve, reject) => {
-      this.chromeStorageApi.get(key, (obj) => {
-        if (chrome.runtime.lastError) {
-          return reject(chrome.runtime.lastError);
+    const prefetched = AbstractChromeStorageService.prefetches.get(this.chromeStorageApi);
+    if (prefetched && prefetched.pendingKeys.has(key)) {
+      if (prefetched.values == null) {
+        await prefetched.promise;
+      }
+      if (prefetched.pendingKeys.has(key) && prefetched.values != null) {
+        const raw = prefetched.values.get(key) as T | SerializedValue | undefined;
+        prefetched.pendingKeys.delete(key);
+        prefetched.values.delete(key);
+        if (prefetched.pendingKeys.size === 0) {
+          prefetched.cleanup();
         }
+        return raw != null ? this.processGetObject<T>(raw) : null;
+      }
+    }
 
-        if (obj != null && obj[key] != null) {
-          resolve(this.processGetObject(obj[key]));
-          return;
+    return new Promise<T>((resolve, reject) => {
+      let waiters = this.pendingGets.get(key);
+      if (!waiters) {
+        waiters = [];
+        this.pendingGets.set(key, waiters);
+      }
+      waiters.push({ resolve: resolve as (value: unknown) => void, reject });
+      this.scheduleGetFlush();
+    });
+  }
+
+  protected scheduleGetFlush(): void {
+    if (this.flushScheduled) {
+      return;
+    }
+    this.flushScheduled = true;
+    queueMicrotask(() => this.flushPendingGets());
+  }
+
+  protected takePendingGets(): Map<string, PendingGet[]> | null {
+    this.flushScheduled = false;
+    if (this.pendingGets.size === 0) {
+      return null;
+    }
+
+    const batch = this.pendingGets;
+    this.pendingGets = new Map();
+    return batch;
+  }
+
+  /**
+   * Flushes any microtask-queued `get()` requests in a single Chrome storage IPC call.
+   * Passing a string for single-key reads preserves compatibility with single-key API mocks.
+   */
+  protected flushPendingGets(): void {
+    const batch = this.takePendingGets();
+    if (batch == null) {
+      return;
+    }
+
+    const keys = Array.from(batch.keys());
+    const requestKeys = keys.length === 1 ? keys[0] : keys;
+
+    this.chromeStorageApi.get(requestKeys, (obj) => {
+      const lastError = chrome.runtime.lastError;
+      if (lastError) {
+        for (const waiters of batch.values()) {
+          for (const waiter of waiters) {
+            waiter.reject(lastError);
+          }
         }
-        resolve(null);
-      });
+        return;
+      }
+
+      for (const [key, waiters] of batch.entries()) {
+        const raw = obj != null && obj[key] != null ? obj[key] : null;
+        for (const waiter of waiters) {
+          waiter.resolve(raw != null ? this.processGetObject(raw) : null);
+        }
+      }
     });
   }
 
@@ -96,6 +284,8 @@ export default abstract class AbstractChromeStorageService
   }
 
   async save(key: string, obj: any): Promise<void> {
+    this.flushPendingGets();
+    AbstractChromeStorageService.invalidatePrefetchedKey(this.chromeStorageApi, key);
     obj = objToStore(obj);
 
     if (obj == null) {
@@ -116,6 +306,8 @@ export default abstract class AbstractChromeStorageService
   }
 
   async remove(key: string): Promise<void> {
+    this.flushPendingGets();
+    AbstractChromeStorageService.invalidatePrefetchedKey(this.chromeStorageApi, key);
     return new Promise<void>((resolve, reject) => {
       this.chromeStorageApi.remove(key, () => {
         if (chrome.runtime.lastError) {

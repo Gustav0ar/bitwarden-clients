@@ -9,19 +9,20 @@ import { BrowserApi } from "../../browser/browser-api";
 // top level awaits, we define a promise we can await in the `load` function.
 let loadingPromise: Promise<any> | undefined;
 
-// Manifest v3 does not support dynamic imports in the service worker.
-if (BrowserApi.isManifestVersion(3)) {
+// Manifest v3 does not support dynamic imports after initial evaluation in the service worker.
+// Extension pages (popup/sidebar/popout) have `globalThis.window` and load WASM on demand after first paint.
+if (typeof globalThis.window === "undefined" && BrowserApi.isManifestVersion(3)) {
   loadingPromise = importSdkWasm();
 }
 
-// Manifest v2 expects dynamic imports to prevent timing issues.
+// Manifest v2 and extension pages load dynamically so the 8 MB WASM does not block initial render.
 async function importModule(): Promise<any> {
-  if (BrowserApi.isManifestVersion(3)) {
-    // Ensure we have loaded the module
+  if (loadingPromise != null) {
     return await loadingPromise;
   }
 
-  return await importSdkWasm();
+  loadingPromise = importSdkWasm();
+  return await loadingPromise;
 }
 
 export class BrowserSdkLoadService extends SdkLoadService {
