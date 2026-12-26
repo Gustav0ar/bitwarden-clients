@@ -3,6 +3,7 @@ const webpack = require("webpack");
 const HtmlWebpackPlugin = require("html-webpack-plugin");
 const CopyWebpackPlugin = require("copy-webpack-plugin");
 const MiniCssExtractPlugin = require("mini-css-extract-plugin");
+const CssMinimizerPlugin = require("css-minimizer-webpack-plugin");
 const { AngularWebpackPlugin } = require("@ngtools/webpack");
 const TerserPlugin = require("terser-webpack-plugin");
 const { TsconfigPathsPlugin } = require("tsconfig-paths-webpack-plugin");
@@ -163,8 +164,18 @@ module.exports.buildConfig = function buildConfig(params) {
     ...(browser === "chrome"
       ? [
           new webpack.NormalModuleReplacementPlugin(
-            /^core-js\/(stable|proposals\/explicit-resource-management)$/,
+            standaloneLinuxBiometrics
+              ? /^core-js\/(stable|proposals\/explicit-resource-management|proposals\/array-buffer-base64)$/
+              : /^core-js\/(stable|proposals\/explicit-resource-management)$/,
             path.resolve(__dirname, "webpack/empty-module.js"),
+          ),
+        ]
+      : []),
+    ...(standaloneLinuxBiometrics
+      ? [
+          new webpack.NormalModuleReplacementPlugin(
+            /[\\/]sdk[\\/]wasm-simd(?:\.ts)?$/,
+            path.resolve(__dirname, "webpack/simd-only-wasm.js"),
           ),
         ]
       : []),
@@ -252,6 +263,45 @@ module.exports.buildConfig = function buildConfig(params) {
     new webpack.ProvidePlugin({
       process: "process/browser.js",
     }),
+    // Popup only waits for background migrations, uses ForegroundServerNotificationsService,
+    // and loads SignalR/Lunr only on demand.
+    ...(manifestVersion == 3
+      ? [
+          new webpack.NormalModuleReplacementPlugin(
+            /(?:^\.\/migrate$|[\\/]state-migrations[\\/]migrate(?:\.ts)?$)/,
+            (resource) => {
+              if (resource.context?.endsWith("state-migrations")) {
+                resource.request = path.resolve(__dirname, "webpack/popup-migrate.js");
+              }
+            },
+          ),
+          new webpack.NormalModuleReplacementPlugin(
+            /signalr-connection\.service(?:\.ts)?$/,
+            path.resolve(__dirname, "webpack/popup-signalr-connection.js"),
+          ),
+          new webpack.NormalModuleReplacementPlugin(
+            /anonymous-hub\.service(?:\.ts)?$/,
+            (resource) => {
+              const issuer = resource.contextInfo?.issuer ?? "";
+              const isAbstraction =
+                resource.request.includes("abstractions") ||
+                resource.context?.includes("abstractions");
+              if (!isAbstraction && !issuer.endsWith("lazy-anonymous-hub.js")) {
+                resource.request = path.resolve(__dirname, "webpack/lazy-anonymous-hub.js");
+              }
+            },
+          ),
+          new webpack.NormalModuleReplacementPlugin(
+            /lunr-search\.service(?:\.ts)?$/,
+            (resource) => {
+              const issuer = resource.contextInfo?.issuer ?? "";
+              if (!issuer.endsWith("lazy-lunr-search.js")) {
+                resource.request = path.resolve(__dirname, "webpack/lazy-lunr-search.js");
+              }
+            },
+          ),
+        ]
+      : []),
     ...requiredPlugins,
   ];
 
@@ -356,14 +406,8 @@ module.exports.buildConfig = function buildConfig(params) {
       minimize: ENV !== "development",
       minimizer: [
         new TerserPlugin({
-          // Only the local standalone build minifies the autofill scripts injected into pages.
-          exclude: [
-            standaloneLinuxBiometrics
-              ? /^content\/(?!(?:bootstrap-autofill|autofiller|contextMenuHandler|content-message-handler))/
-              : /^content\//,
-            /^notification\//,
-            /^overlay\//,
-          ],
+          // Only the local standalone build minifies content, notification, and overlay scripts.
+          exclude: standaloneLinuxBiometrics ? [] : [/^content\//, /^notification\//, /^overlay\//],
           terserOptions: {
             // Replicate Angular CLI behaviour
             compress: {
@@ -374,6 +418,7 @@ module.exports.buildConfig = function buildConfig(params) {
             },
           },
         }),
+        ...(standaloneLinuxBiometrics ? [new CssMinimizerPlugin()] : []),
       ],
       splitChunks: {
         cacheGroups: {

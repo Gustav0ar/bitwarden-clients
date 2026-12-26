@@ -63,7 +63,6 @@ import { AuthService } from "@bitwarden/common/auth/abstractions/auth.service";
 import { MasterPasswordApiService } from "@bitwarden/common/auth/abstractions/master-password-api.service.abstraction";
 import { SsoLoginServiceAbstraction } from "@bitwarden/common/auth/abstractions/sso-login.service.abstraction";
 import { TokenService } from "@bitwarden/common/auth/abstractions/token.service";
-import { UserVerificationService } from "@bitwarden/common/auth/abstractions/user-verification/user-verification.service.abstraction";
 import { WebAuthnLoginPrfKeyServiceAbstraction } from "@bitwarden/common/auth/abstractions/webauthn/webauthn-login-prf-key.service.abstraction";
 import { LogoutService } from "@bitwarden/common/auth/logout";
 import { OrganizationInviteService } from "@bitwarden/common/auth/organization-invite";
@@ -81,7 +80,6 @@ import {
   UserNotificationSettingsServiceAbstraction,
 } from "@bitwarden/common/autofill/services/user-notification-settings.service";
 import { BillingAccountProfileStateService } from "@bitwarden/common/billing/abstractions/account/billing-account-profile-state.service";
-import { EventCollectionService as EventCollectionServiceAbstraction } from "@bitwarden/common/dirt/event-logs";
 import { EventUploadService as EventUploadServiceAbstraction } from "@bitwarden/common/dirt/event-logs/abstractions/event-upload.service";
 import { PhishingDetectionSettingsServiceAbstraction } from "@bitwarden/common/dirt/services/abstractions/phishing-detection-settings.service.abstraction";
 import { PhishingDetectionSettingsService } from "@bitwarden/common/dirt/services/phishing-detection/phishing-detection-settings.service";
@@ -214,11 +212,7 @@ import { ExtensionDeviceManagementComponentService } from "../../auth/services/e
 import { ExtensionTwoFactorAuthComponentService } from "../../auth/services/extension-two-factor-auth-component.service";
 import { ExtensionTwoFactorAuthDuoComponentService } from "../../auth/services/extension-two-factor-auth-duo-component.service";
 import { ExtensionTwoFactorAuthWebAuthnComponentService } from "../../auth/services/extension-two-factor-auth-webauthn-component.service";
-import { AutofillLifecycleService } from "../../autofill/services/abstractions/autofill-lifecycle.service";
-import { AutofillService as AutofillServiceAbstraction } from "../../autofill/services/abstractions/autofill.service";
-import AutofillService from "../../autofill/services/autofill.service";
 import { InlineMenuFieldQualificationService } from "../../autofill/services/inline-menu-field-qualification.service";
-import { NoopAutofillLifecycleService } from "../../autofill/services/noop-autofill-lifecycle.service";
 import { WebmapperDraftService } from "../../autofill/services/webmapper-draft.service";
 import { ForegroundEventUploadService } from "../../dirt/event-logs/foreground-event-upload.service";
 import { ForegroundBrowserBiometricsService } from "../../key-management/biometrics/foreground-browser-biometrics";
@@ -241,11 +235,9 @@ import { DefaultOffscreenDocumentService } from "../../platform/offscreen-docume
 import { PopupCompactModeService } from "../../platform/popup/layout/popup-compact-mode.service";
 import { BrowserFileDownloadService } from "../../platform/popup/services/browser-file-download.service";
 import { PopupViewCacheService } from "../../platform/popup/view-cache/popup-view-cache.service";
-import { ScriptInjectorService } from "../../platform/services/abstractions/script-injector.service";
 import { BrowserEnvironmentService } from "../../platform/services/browser-environment.service";
 import BrowserLocalStorageService from "../../platform/services/browser-local-storage.service";
 import BrowserMemoryStorageService from "../../platform/services/browser-memory-storage.service";
-import { BrowserScriptInjectorService } from "../../platform/services/browser-script-injector.service";
 import I18nService from "../../platform/services/i18n.service";
 import { ForegroundPlatformUtilsService } from "../../platform/services/platform-utils/foreground-platform-utils.service";
 import { BrowserForegroundSdkClientFactory } from "../../platform/services/sdk/browser-foreground-sdk-client-factory";
@@ -462,43 +454,9 @@ const safeProviders: SafeProvider[] = [
     deps: [LogService],
   }),
   safeProvider({
-    provide: AutofillServiceAbstraction,
-    useExisting: AutofillService,
-  }),
-  safeProvider({
     provide: ViewCacheService,
     useExisting: PopupViewCacheService,
     deps: [],
-  }),
-  safeProvider({
-    provide: AutofillLifecycleService,
-    useClass: NoopAutofillLifecycleService,
-    deps: [LogService],
-  }),
-  safeProvider({
-    provide: AutofillService,
-    deps: [
-      CipherService,
-      AutofillSettingsServiceAbstraction,
-      TotpServiceAbstraction,
-      EventCollectionServiceAbstraction,
-      LogService,
-      DomainSettingsService,
-      UserVerificationService,
-      BillingAccountProfileStateService,
-      ScriptInjectorService,
-      AccountServiceAbstraction,
-      AuthService,
-      UserNotificationSettingsServiceAbstraction,
-      MessageListener,
-      AnimationControlService,
-      AutofillLifecycleService,
-    ],
-  }),
-  safeProvider({
-    provide: ScriptInjectorService,
-    useClass: BrowserScriptInjectorService,
-    deps: [DomainSettingsService, PlatformUtilsService, LogService],
   }),
   safeProvider({
     provide: VaultTimeoutService,
