@@ -1021,14 +1021,17 @@ describe("BrowserApi", () => {
       jest.spyOn(BrowserApi, "manifestVersion", "get").mockReturnValue(3);
       (chrome.scripting.executeScript as jest.Mock).mockResolvedValue(executeScriptResult);
 
-      await BrowserApi.executeScriptInTab(tabId, injectDetails);
+      await BrowserApi.executeScriptInTab(tabId, injectDetails, {
+        world: chrome.scripting.ExecutionWorld.ISOLATED,
+        additionalFiles: ["autofiller.js", "context.js"],
+      });
 
       expect(chrome.scripting.executeScript).toHaveBeenCalledWith({
         target: {
           tabId: tabId,
           frameIds: [frameId],
         },
-        files: [injectDetails.file],
+        files: [injectDetails.file, "autofiller.js", "context.js"],
         injectImmediately: true,
         world: "ISOLATED",
       });

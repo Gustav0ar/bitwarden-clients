@@ -36,6 +36,8 @@ export type Mv3ScriptInjectionDetails = {
 export type ScriptInjectionConfig = {
   tabId: number;
   injectDetails: CommonScriptInjectionDetails;
+  /** Run these files in order after the primary script, in the same frame and world. */
+  additionalFiles?: string[];
   mv2Details?: Mv2ScriptInjectionDetails;
   mv3Details?: Mv3ScriptInjectionDetails;
 };

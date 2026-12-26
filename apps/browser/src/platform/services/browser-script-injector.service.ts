@@ -16,8 +16,6 @@ import {
 } from "./abstractions/script-injector.service";
 
 export class BrowserScriptInjectorService extends ScriptInjectorService {
-  blockedDomains: Set<string> = null;
-
   constructor(
     private readonly domainSettingsService: DomainSettingsService,
     private readonly platformUtilsService: PlatformUtilsService,
@@ -33,15 +31,13 @@ export class BrowserScriptInjectorService extends ScriptInjectorService {
    * @param config - The configuration for the script injection.
    */
   async inject(config: ScriptInjectionConfig): Promise<void> {
-    const { tabId, injectDetails, mv3Details } = config;
+    const { tabId, injectDetails, mv3Details, additionalFiles } = config;
     const file = this.getScriptFile(config);
     if (!file) {
       throw new Error("No file specified for script injection");
     }
 
-    const tab = tabId && (await BrowserApi.getTab(tabId));
-
-    const blockedURI = await this.findBlockedInjectionUrl(tabId, tab, injectDetails);
+    const blockedURI = await this.findBlockedInjectionUrl(tabId, injectDetails);
 
     if (blockedURI !== undefined) {
       this.logService.warning(
@@ -56,6 +52,7 @@ export class BrowserScriptInjectorService extends ScriptInjectorService {
       try {
         await BrowserApi.executeScriptInTab(tabId, injectionDetails, {
           world: mv3Details?.world ?? chrome.scripting.ExecutionWorld.ISOLATED,
+          additionalFiles,
         });
       } catch (error) {
         // Swallow errors for host permissions, since this is believed to be a Manifest V3 Chrome bug
@@ -78,18 +75,20 @@ export class BrowserScriptInjectorService extends ScriptInjectorService {
     }
 
     await BrowserApi.executeScriptInTab(tabId, injectionDetails);
+    // MV2 accepts one file at a time. Recheck the target between calls as it can navigate.
+    for (const script of additionalFiles ?? []) {
+      await this.inject({ tabId, injectDetails: { ...injectDetails, file: script } });
+    }
   }
 
   /**
    * Identifies the URL that blocks an injection, or `undefined` when the injection is allowed.
    *
    * @param tabId - The id of the tab targeted for injection.
-   * @param tab - The targeted tab, when it could be resolved.
    * @param injectDetails - The details for the script injection.
    */
   private async findBlockedInjectionUrl(
     tabId: number,
-    tab: chrome.tabs.Tab,
     injectDetails: CommonScriptInjectionDetails,
   ): Promise<string | undefined> {
     const blockedDomains = await firstValueFrom(
@@ -102,6 +101,7 @@ export class BrowserScriptInjectorService extends ScriptInjectorService {
       return undefined;
     }
 
+    const tab = await BrowserApi.getTab(tabId);
     if (tab?.url && isUrlInList(tab.url, blockedDomains)) {
       return tab.url;
     }

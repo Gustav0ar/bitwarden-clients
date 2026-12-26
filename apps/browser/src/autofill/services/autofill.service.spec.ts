@@ -511,6 +511,28 @@ describe("AutofillService", () => {
       });
     });
 
+    it("batches the enabled MV3 scripts in bootstrap order for the sender's frame", async () => {
+      const manifestVersion = jest.spyOn(BrowserApi, "manifestVersion", "get").mockReturnValue(3);
+      try {
+        await autofillService.injectAutofillScripts(tabMock, sender.frameId);
+        expect(BrowserApi.executeScriptInTab).toHaveBeenCalledTimes(1);
+        expect(BrowserApi.executeScriptInTab).toHaveBeenCalledWith(
+          tabMock.id,
+          {
+            file: `content/${autofillOverlayBootstrapScript}`,
+            frameId: sender.frameId,
+            ...defaultExecuteScriptOptions,
+          },
+          {
+            world: "ISOLATED",
+            additionalFiles: ["content/autofiller.js", "content/contextMenuHandler.js"],
+          },
+        );
+      } finally {
+        manifestVersion.mockRestore();
+      }
+    });
+
     it("skips injecting autofiller script when autofill on load setting is disabled", async () => {
       jest.spyOn(autofillService, "getAutofillOnPageLoad").mockResolvedValue(false);
 

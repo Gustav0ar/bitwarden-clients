@@ -2962,17 +2962,19 @@ describe("CollectAutofillContentService", () => {
       expect(collectAutofillContentService["autofillFieldsByOpid"].size).toEqual(0);
     });
 
-    it("will handle updating the autofill element if any attribute mutations are encountered", async () => {
+    it("updates an input attribute without rebuilding the page", async () => {
+      const input = document.createElement("input");
+      document.body.appendChild(input);
       const mutationRecord: MutationRecord = {
         type: "attributes",
         addedNodes: null,
-        attributeName: "value",
+        attributeName: "placeholder",
         attributeNamespace: null,
         nextSibling: null,
         oldValue: null,
         previousSibling: null,
         removedNodes: null,
-        target: document.body,
+        target: input,
       };
       collectAutofillContentService["domRecentlyMutated"] = false;
       collectAutofillContentService["noFieldsFound"] = true;
@@ -2987,8 +2989,8 @@ describe("CollectAutofillContentService", () => {
       expect(collectAutofillContentService["noFieldsFound"]).toEqual(true);
       expect(collectAutofillContentService["requirePageDetailsUpdate"]).not.toHaveBeenCalled();
       expect(collectAutofillContentService["applyAttributeMutation"]).toHaveBeenCalledWith(
-        document.body,
-        "value",
+        input,
+        "placeholder",
       );
     });
 
@@ -4001,6 +4003,20 @@ describe("CollectAutofillContentService", () => {
   describe("mutation-loop branch handling", () => {
     beforeEach(() => {
       collectAutofillContentService["currentLocationHref"] = window.location.href;
+    });
+
+    it("skips unrelated attribute changes while tracking popovers on non-field elements", () => {
+      const target = document.createElement("div");
+      const observer = new MutationObserver(() => {});
+      observer.observe(target, { attributes: true });
+      target.setAttribute("aria-label", "row");
+      target.setAttribute("popover", "manual");
+      const records = observer.takeRecords();
+      observer.disconnect();
+      collectAutofillContentService["handleMutationObserverMutation"](records);
+
+      expect(collectAutofillContentService["pendingAttributeMutations"].size).toBe(0);
+      expect(collectAutofillContentService["pendingTopLayerTargets"].has(target)).toBe(true);
     });
 
     it("skips an attribute mutation whose attributeName is null", () => {

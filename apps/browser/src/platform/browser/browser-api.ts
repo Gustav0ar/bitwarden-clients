@@ -956,6 +956,7 @@ export class BrowserApi {
     details: chrome.extensionTypes.InjectDetails,
     scriptingApiDetails?: {
       world: chrome.scripting.ExecutionWorld;
+      additionalFiles?: string[];
     },
   ): Promise<unknown> {
     if (BrowserApi.isManifestVersion(3)) {
@@ -971,7 +972,9 @@ export class BrowserApi {
 
       return chrome.scripting.executeScript({
         target,
-        files: details.file ? [details.file] : null,
+        files: details.file
+          ? [details.file, ...(scriptingApiDetails?.additionalFiles ?? [])]
+          : null,
         injectImmediately: details.runAt === "document_start",
         world: scriptingApiDetails?.world || chrome.scripting.ExecutionWorld.ISOLATED,
       });

@@ -40,6 +40,9 @@ import { DomQueryService } from "./abstractions/dom-query.service";
 import { AutoFillConstants } from "./autofill-constants";
 import { ShadowHostHydrationTracker } from "./shadow-host-hydration-tracker";
 
+// Only forms and field elements can have cached autofill data to update.
+const fieldAndFormTags = new Set(["form", "input", "textarea", "select", "span"]);
+
 type ResolveFieldTarget = {
   selectorAlternatives: string[];
   fieldType: AutofillTargetingRuleType;
@@ -1563,13 +1566,7 @@ export class CollectAutofillContentService implements CollectAutofillContentServ
       this.debouncedRequirePageDetailsUpdate();
     }
 
-    // New-shadow-root detection only runs when a batch actually added nodes;
-    // attribute/character-data mutations can't introduce shadow roots.
-    const hasAddedNodes = mutations.some((m) => (m.addedNodes?.length ?? 0) > 0);
-    if (hasAddedNodes) {
-      this.shadowTracker.noteAddedNodes(mutations);
-    }
-
+    let hasAddedNodes = false;
     // Drain only when idle AND this batch added work; no-op drains are pure overhead.
     const queueWasIdle = !this.hasPendingWork;
 
@@ -1583,26 +1580,43 @@ export class CollectAutofillContentService implements CollectAutofillContentServ
           continue;
         }
         const target = mutation.target;
+        if (
+          attributeName === AUTOFILL_ATTRIBUTES.POPOVER ||
+          attributeName === AUTOFILL_ATTRIBUTES.POPOVERTARGET ||
+          attributeName === AUTOFILL_ATTRIBUTES.POPOVERTARGETACTION
+        ) {
+          this.pendingTopLayerTargets.add(target);
+        }
+        if (!fieldAndFormTags.has(target.localName)) {
+          continue;
+        }
         let attributeNames = this.pendingAttributeMutations.get(target);
         if (!attributeNames) {
           attributeNames = new Set();
           this.pendingAttributeMutations.set(target, attributeNames);
         }
         attributeNames.add(attributeName);
-        if (this.isPopoverAttribute(attributeName)) {
-          this.pendingTopLayerTargets.add(target);
-        }
       } else if (mutation.type === "childList") {
         // Gate the noFieldsFound-invalidating flag; skip the walk once it's set.
         if (!this.pendingChildListUpdate && this.mutationAddsOrRemovesFormField(mutation)) {
           this.pendingChildListUpdate = true;
         }
-        for (const node of mutation.addedNodes ?? []) {
+        if (!mutation.addedNodes?.length) {
+          continue;
+        }
+        hasAddedNodes = true;
+        if (!this.autofillOverlayContentService) {
+          continue;
+        }
+        for (const node of mutation.addedNodes) {
           if (!nodeIsElement(node)) {
             continue;
           }
           if (this.shouldListenToTopLayerCandidate(node)) {
             this.pendingTopLayerTargets.add(node);
+          }
+          if (!node.firstElementChild) {
+            continue;
           }
           // A popover or dialog nested under a non-candidate added node is still promoted to
           // the top layer, so it can obscure the inline menu. The added node itself is the only
@@ -1614,6 +1628,10 @@ export class CollectAutofillContentService implements CollectAutofillContentServ
           }
         }
       }
+    }
+
+    if (hasAddedNodes) {
+      this.shadowTracker.noteAddedNodes(mutations);
     }
 
     if (queueWasIdle && this.hasPendingWork) {
@@ -1774,7 +1792,7 @@ export class CollectAutofillContentService implements CollectAutofillContentServ
       }
       if (
         node.matches(this.formFieldQueryString) ||
-        node.querySelector(this.formFieldQueryString) !== null
+        (node.firstElementChild && node.querySelector(this.formFieldQueryString) !== null)
       ) {
         return true;
       }
@@ -1804,22 +1822,12 @@ export class CollectAutofillContentService implements CollectAutofillContentServ
     }
   };
 
-  private isPopoverAttribute = (attr: string | null) => {
-    const popoverAttributes = new Set(["popover", "popovertarget", "popovertargetaction"]);
-
-    return attr && popoverAttributes.has(attr.toLowerCase());
-  };
-
-  private shouldListenToTopLayerCandidate = (element: Element) => {
+  private shouldListenToTopLayerCandidate(element: Element): boolean {
     return (
-      // Excluded by element identity, since Firefox renders the inline menu as plain `div`s
-      !this.autofillOverlayContentService?.isElementInlineMenu(element) &&
-      (element.tagName === "DIALOG" ||
-        Array.from(element.attributes || []).some((attribute) =>
-          this.isPopoverAttribute(attribute.name),
-        ))
+      element.matches("dialog, [popover], [popovertarget], [popovertargetaction]") &&
+      !this.autofillOverlayContentService?.isElementInlineMenu(element)
     );
-  };
+  }
 
   /**
    * Updates the autofill elements after a DOM mutation has occurred.

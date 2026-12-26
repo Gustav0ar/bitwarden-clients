@@ -247,10 +247,7 @@ export default class AutofillService implements AutofillServiceInterface {
   }
 
   /**
-   * Injects the autofill scripts into the current tab and all frames
-   * found within the tab. Temporarily, will conditionally inject
-   * the refactor of the core autofill script if the feature flag
-   * is enabled.
+   * Injects the selected autofill scripts in order into the target frame.
    * @param {chrome.tabs.Tab} tab
    * @param {number} frameId
    * @param {boolean} triggeringOnPageLoad
@@ -267,18 +264,16 @@ export default class AutofillService implements AutofillServiceInterface {
     // Autofill user settings loaded from state can await the active account state indefinitely
     // if not guarded by an active account check (e.g. the user is logged in)
     const activeAccount = await firstValueFrom(this.accountService.activeAccount$);
-    const authStatus = await firstValueFrom(this.authService.activeAccountStatus$);
-    const accountIsUnlocked = authStatus === AuthenticationStatus.Unlocked;
-    let autoFillOnPageLoadIsEnabled = false;
-
-    const injectedScripts = [await this.getBootstrapAutofillContentScript(activeAccount)];
-
-    if (activeAccount && accountIsUnlocked) {
-      autoFillOnPageLoadIsEnabled = await this.getAutofillOnPageLoad();
-    }
-
-    if (triggeringOnPageLoad && autoFillOnPageLoadIsEnabled) {
-      injectedScripts.push("autofiller.js");
+    const bootstrap = await this.getBootstrapAutofillContentScript(activeAccount);
+    const additionalFiles = ["content/contextMenuHandler.js"];
+    if (
+      triggeringOnPageLoad &&
+      activeAccount &&
+      (await firstValueFrom(this.authService.activeAccountStatus$)) ===
+        AuthenticationStatus.Unlocked &&
+      (await this.getAutofillOnPageLoad())
+    ) {
+      additionalFiles.unshift("content/autofiller.js");
     }
 
     if (!triggeringOnPageLoad) {
@@ -288,18 +283,11 @@ export default class AutofillService implements AutofillServiceInterface {
       });
     }
 
-    injectedScripts.push("contextMenuHandler.js");
-
-    for (const injectedScript of injectedScripts) {
-      await this.scriptInjectorService.inject({
-        tabId,
-        injectDetails: {
-          file: `content/${injectedScript}`,
-          runAt: "document_start",
-          frame: frameId,
-        },
-      });
-    }
+    await this.scriptInjectorService.inject({
+      tabId,
+      injectDetails: { file: `content/${bootstrap}`, runAt: "document_start", frame: frameId },
+      additionalFiles,
+    });
 
     // Now that this frame's scripts are injected, hand off to the lifecycle
     // service to begin monitoring it (when an account is logged in).
@@ -316,18 +304,12 @@ export default class AutofillService implements AutofillServiceInterface {
   private async getBootstrapAutofillContentScript(
     activeAccount: ({ id: UserId | undefined } & AccountInfo) | null | undefined,
   ): Promise<string> {
-    let inlineMenuVisibility: InlineMenuVisibilitySetting = AutofillOverlayVisibility.Off;
-
-    if (activeAccount) {
-      inlineMenuVisibility = await this.getInlineMenuVisibility();
-    }
-
-    const enableChangedPasswordPrompt = await firstValueFrom(
-      this.userNotificationSettingsService.enableChangedPasswordPrompt$,
-    );
-    const enableAddedLoginPrompt = await firstValueFrom(
-      this.userNotificationSettingsService.enableAddedLoginPrompt$,
-    );
+    const [inlineMenuVisibility, enableChangedPasswordPrompt, enableAddedLoginPrompt] =
+      await Promise.all([
+        activeAccount ? this.getInlineMenuVisibility() : AutofillOverlayVisibility.Off,
+        firstValueFrom(this.userNotificationSettingsService.enableChangedPasswordPrompt$),
+        firstValueFrom(this.userNotificationSettingsService.enableAddedLoginPrompt$),
+      ]);
     const isNotificationBarEnabled = enableChangedPasswordPrompt || enableAddedLoginPrompt;
 
     if (!inlineMenuVisibility && !isNotificationBarEnabled) {

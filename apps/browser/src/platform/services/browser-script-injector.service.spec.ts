@@ -99,11 +99,10 @@ describe("ScriptInjectorService", () => {
       platformUtilsService,
       logService,
     );
-    jest.spyOn(scriptInjectorService as any, "buildInjectionDetails");
   });
 
   describe("inject", () => {
-    describe("injection of a single script that functions in both manifest v2 and v3", () => {
+    describe("injection with shared script details", () => {
       it("injects the script in manifest v2 when given combined injection details", async () => {
         manifestVersionSpy.mockReturnValue(2);
 
@@ -157,42 +156,42 @@ describe("ScriptInjectorService", () => {
         },
       );
 
-      it("injects the script in manifest v2 when given combined injection details", async () => {
-        manifestVersionSpy.mockReturnValue(2);
-
-        await scriptInjectorService.inject({
-          tabId,
-          injectDetails: {
-            file: combinedManifestVersionFile,
-            frame: "all_frames",
-            ...sharedInjectDetails,
-          },
-        });
-
-        expect(BrowserApi.executeScriptInTab).toHaveBeenCalledWith(tabId, {
-          ...sharedInjectDetails,
-          allFrames: true,
-          file: combinedManifestVersionFile,
-        });
-      });
-
-      it("injects the script in manifest v3 when given combined injection details", async () => {
+      it("injects an ordered MV3 batch without a tab lookup when there are no blocked domains", async () => {
         manifestVersionSpy.mockReturnValue(3);
-
         await scriptInjectorService.inject({
           tabId,
-          injectDetails: {
-            file: combinedManifestVersionFile,
-            frame: 10,
-            ...sharedInjectDetails,
-          },
+          injectDetails: { file: "first.js", frame: 10, ...sharedInjectDetails },
+          additionalFiles: ["second.js", "third.js"],
         });
 
+        expect(BrowserApi.getTab).not.toHaveBeenCalled();
+        expect(BrowserApi.executeScriptInTab).toHaveBeenCalledTimes(1);
         expect(BrowserApi.executeScriptInTab).toHaveBeenCalledWith(
           tabId,
-          { ...sharedInjectDetails, frameId: 10, file: combinedManifestVersionFile },
-          { world: "ISOLATED" },
+          { ...sharedInjectDetails, frameId: 10, file: "first.js" },
+          { world: "ISOLATED", additionalFiles: ["second.js", "third.js"] },
         );
+      });
+
+      it("checks the domain again before each MV2 injection if the tab navigates", async () => {
+        manifestVersionSpy.mockReturnValue(2);
+        domainSettingsService.blockedInteractionsUris$ = of({ [mockBlockedURI.host]: null });
+        jest
+          .mocked(BrowserApi.getTab)
+          .mockResolvedValueOnce(createChromeTabMock({ id: tabId, url: "https://allowed.test" }));
+        await scriptInjectorService.inject({
+          tabId,
+          injectDetails: { file: "first.js", ...sharedInjectDetails },
+          additionalFiles: ["second.js"],
+        });
+
+        expect(BrowserApi.getTab).toHaveBeenCalledTimes(2);
+        expect(BrowserApi.executeScriptInTab).toHaveBeenCalledTimes(1);
+        expect(BrowserApi.executeScriptInTab).toHaveBeenCalledWith(tabId, {
+          ...sharedInjectDetails,
+          frameId: 0,
+          file: "first.js",
+        });
       });
     });
 
@@ -307,6 +306,7 @@ describe("ScriptInjectorService", () => {
       const injectIntoSubFrame = () =>
         scriptInjectorService.inject({
           tabId,
+          additionalFiles: ["second.js"],
           injectDetails: {
             file: combinedManifestVersionFile,
             frame: subFrameId,
