@@ -23,7 +23,7 @@ export const PENDING_STANDALONE_UNENROLL = KeyDefinition.record<boolean, UserId>
 
 const hostName = "com.gustavo.bw_bio_handler";
 
-const rejectionReasons = new Set<StandaloneRejectionReason>([
+const rejectionReasons = [
   "denied",
   "not_enrolled",
   "invalid_key",
@@ -31,16 +31,9 @@ const rejectionReasons = new Set<StandaloneRejectionReason>([
   "keyring_locked",
   "keyring_unavailable",
   "key_unavailable",
-]);
+] as const;
 
-export type StandaloneRejectionReason =
-  | "denied"
-  | "not_enrolled"
-  | "invalid_key"
-  | "invalid_request"
-  | "keyring_locked"
-  | "keyring_unavailable"
-  | "key_unavailable";
+type StandaloneRejectionReason = (typeof rejectionReasons)[number];
 
 export type StandaloneEnrollmentResult =
   { ok: true } | { ok: false; reason: StandaloneRejectionReason | "unavailable" };
@@ -66,35 +59,32 @@ export type StandaloneReply =
   | { kind: "rejected"; reason: StandaloneRejectionReason; persistent?: boolean };
 
 function isRejectionReason(value: unknown): value is StandaloneRejectionReason {
-  return typeof value === "string" && rejectionReasons.has(value as StandaloneRejectionReason);
+  return rejectionReasons.some((reason) => reason === value);
 }
 
-function optionalBoolean(obj: object, key: string): boolean | undefined | null {
-  if (!(key in obj) || (obj as Record<string, unknown>)[key] === undefined) {
-    return undefined;
-  }
-  const value = (obj as Record<string, unknown>)[key];
-  return typeof value === "boolean" ? value : null;
+function isOptionalBoolean(value: unknown): value is boolean | undefined {
+  return value === undefined || typeof value === "boolean";
 }
 
 function parseReply(value: unknown): StandaloneReply | null {
   if (value === null || typeof value !== "object" || !("kind" in value)) {
     return null;
   }
-  const persistent = optionalBoolean(value, "persistent");
-  if (persistent === null) {
+  const persistent = "persistent" in value ? value.persistent : undefined;
+  if (!isOptionalBoolean(persistent)) {
     return null;
   }
+  const storage = persistent === undefined ? {} : { persistent };
   switch (value.kind) {
     case "ok":
-      return persistent === undefined ? { kind: "ok" } : { kind: "ok", persistent };
+      return { kind: "ok", ...storage };
     case "status": {
-      const keyringLocked = optionalBoolean(value, "keyringLocked");
+      const keyringLocked = "keyringLocked" in value ? value.keyringLocked : undefined;
       return "available" in value &&
         typeof value.available === "boolean" &&
         "enrolled" in value &&
         typeof value.enrolled === "boolean" &&
-        keyringLocked !== null
+        isOptionalBoolean(keyringLocked)
         ? {
             kind: "status",
             available: value.available,
@@ -109,15 +99,11 @@ function parseReply(value: unknown): StandaloneReply | null {
       return "userKeyB64" in value &&
         typeof value.userKeyB64 === "string" &&
         /^[A-Za-z0-9+/]{43,1368}={0,2}$/.test(value.userKeyB64)
-        ? persistent === undefined
-          ? { kind: "unlock", userKeyB64: value.userKeyB64 }
-          : { kind: "unlock", userKeyB64: value.userKeyB64, persistent }
+        ? { kind: "unlock", userKeyB64: value.userKeyB64, ...storage }
         : null;
     case "rejected":
       return "reason" in value && isRejectionReason(value.reason)
-        ? persistent === undefined
-          ? { kind: "rejected", reason: value.reason }
-          : { kind: "rejected", reason: value.reason, persistent }
+        ? { kind: "rejected", reason: value.reason, ...storage }
         : null;
     default:
       return null;
@@ -127,7 +113,7 @@ function parseReply(value: unknown): StandaloneReply | null {
 type Port = ReturnType<typeof BrowserApi.connectNative>;
 type Pending = {
   request: StandaloneRequest;
-  resolve: (reply: StandaloneReply | null) => void;
+  resolvers: ((reply: StandaloneReply | null) => void)[];
 };
 
 /** Owns the connection to the helper and queues requests in order. */
@@ -142,7 +128,17 @@ export class StandaloneLinuxBiometrics {
     clearTimeout(this.idleTimer);
     this.idleTimer = undefined;
     return new Promise((resolve) => {
-      this.pending.push({ request, resolve });
+      // Only adjacent reads can share a reply. A write or prompt must remain a barrier.
+      const last = this.pending.at(-1);
+      if (
+        request.op === "status" &&
+        last?.request.op === "status" &&
+        last.request.userId === request.userId
+      ) {
+        last.resolvers.push(resolve);
+        return;
+      }
+      this.pending.push({ request, resolvers: [resolve] });
       if (this.pending.length === 1) {
         this.sendNext();
       }
@@ -203,10 +199,10 @@ export class StandaloneLinuxBiometrics {
       }
       clearTimeout(this.timer);
       const reply = parseReply(value);
-      if (reply && "persistent" in reply && typeof reply.persistent === "boolean") {
+      if (reply?.persistent !== undefined) {
         this.portPersistent = reply.persistent;
       }
-      pending.resolve(reply);
+      pending.resolvers.forEach((resolve) => resolve(reply));
       this.sendNext();
     });
     port.onDisconnect.addListener(() => {
@@ -226,7 +222,7 @@ export class StandaloneLinuxBiometrics {
     clearTimeout(this.idleTimer);
     this.idleTimer = undefined;
     for (const pending of this.pending.splice(0)) {
-      pending.resolve(null);
+      pending.resolvers.forEach((resolve) => resolve(null));
     }
     if (disconnect) {
       port?.disconnect();

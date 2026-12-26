@@ -1,5 +1,5 @@
 import { mock } from "jest-mock-extended";
-import { of } from "rxjs";
+import { firstValueFrom, of } from "rxjs";
 
 import { VaultTimeoutSettingsService } from "@bitwarden/common/key-management/vault-timeout";
 import { ConfigService } from "@bitwarden/common/platform/abstractions/config/config.service";
@@ -7,7 +7,7 @@ import { LogService } from "@bitwarden/common/platform/abstractions/log.service"
 import { MessagingService } from "@bitwarden/common/platform/abstractions/messaging.service";
 import { PlatformUtilsService } from "@bitwarden/common/platform/abstractions/platform-utils.service";
 import { IpcService } from "@bitwarden/common/platform/ipc";
-import { makeSymmetricCryptoKey } from "@bitwarden/common/spec";
+import { FakeGlobalStateProvider, makeSymmetricCryptoKey } from "@bitwarden/common/spec";
 import { UserId } from "@bitwarden/common/types/guid";
 import { UserKey } from "@bitwarden/common/types/key";
 import {
@@ -28,7 +28,10 @@ import { NativeMessagingBackground } from "../../background/nativeMessaging.back
 import { BrowserApi } from "../../platform/browser/browser-api";
 
 import { BackgroundBrowserBiometricsService } from "./background-browser-biometrics.service";
-import { StandaloneLinuxBiometrics } from "./standalone-linux-biometrics";
+import {
+  PENDING_STANDALONE_UNENROLL,
+  StandaloneLinuxBiometrics,
+} from "./standalone-linux-biometrics";
 
 let mockStandaloneLinuxBiometrics = false;
 jest.mock("./standalone-linux-biometrics", () => {
@@ -50,6 +53,7 @@ const userKey = makeSymmetricCryptoKey<UserKey>();
 
 describe("background browser biometrics service tests", function () {
   let service: BackgroundBrowserBiometricsService;
+  let globalStateProvider: FakeGlobalStateProvider;
 
   const nativeMessagingBackground = mock<NativeMessagingBackground>();
   const logService = mock<LogService>();
@@ -69,6 +73,7 @@ describe("background browser biometrics service tests", function () {
     // jsdom has no `AbortSignal.timeout`, which the SDK IPC path uses.
     AbortSignal.timeout = jest.fn(() => new AbortController().signal);
     nativeMessagingBackground.connected = true;
+    globalStateProvider = new FakeGlobalStateProvider();
     service = new BackgroundBrowserBiometricsService(
       () => nativeMessagingBackground,
       () => mockConfigService,
@@ -79,6 +84,7 @@ describe("background browser biometrics service tests", function () {
       () => vaultTimeoutSettingsService,
       () => ipcService,
       platformUtilsService,
+      globalStateProvider,
     );
     await service.setUnlockService(unlockService);
   });
@@ -306,6 +312,7 @@ describe("background browser biometrics service tests", function () {
         () => vaultTimeoutSettingsService,
         () => ipcService,
         platformUtilsService,
+        globalStateProvider,
       );
       await standaloneService.setUnlockService(unlockService);
       biometricStateService.biometricUnlockEnabled$.mockReturnValue(of(true));
@@ -357,6 +364,18 @@ describe("background browser biometrics service tests", function () {
       expect(biometricStateService.setBiometricUnlockEnabled).toHaveBeenCalledWith(false, userId);
     });
 
+    it("sends only one key when two refreshes overlap for the same account", async () => {
+      requestSpy.mockResolvedValue({ kind: "ok", persistent: true });
+
+      const results = await Promise.all([
+        standaloneService.provisionStandaloneUnlockKey(userId, userKey),
+        standaloneService.provisionStandaloneUnlockKey(userId, userKey),
+      ]);
+
+      expect(requestSpy).toHaveBeenCalledTimes(1);
+      expect(results.filter(Boolean)).toHaveLength(1);
+    });
+
     it("does not restore a vault key if revocation completes during provisionStandaloneUnlockKey", async () => {
       let enabled = true;
       biometricStateService.biometricUnlockEnabled$.mockImplementation(() => of(enabled));
@@ -391,11 +410,12 @@ describe("background browser biometrics service tests", function () {
     });
 
     it("records durable cleanup intent before sending provide during enrollment", async () => {
+      const pending = globalStateProvider.get(PENDING_STANDALONE_UNENROLL);
       let pendingDuringProvide = false;
       requestSpy
         .mockResolvedValueOnce({ kind: "ok", persistent: true })
         .mockImplementationOnce(async () => {
-          pendingDuringProvide = await standaloneService["isPendingUnenroll"](userId);
+          pendingDuringProvide = (await firstValueFrom(pending.state$))?.[userId] === true;
           return { kind: "ok", persistent: true };
         });
 
@@ -403,7 +423,7 @@ describe("background browser biometrics service tests", function () {
         standaloneService.changeStandaloneEnrollment(userId, true, async () => userKey),
       ).resolves.toEqual({ ok: true });
       expect(pendingDuringProvide).toBe(true);
-      await expect(standaloneService["isPendingUnenroll"](userId)).resolves.toBe(false);
+      await expect(firstValueFrom(pending.state$)).resolves.toBeNull();
     });
 
     it("cleans up uncertain provide failures and skips cleanup on pre-write rejections", async () => {

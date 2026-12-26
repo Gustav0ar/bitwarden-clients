@@ -44,8 +44,7 @@ import {
 export class BackgroundBrowserBiometricsService extends BiometricsService {
   private readonly standalone = standaloneLinuxBiometrics ? new StandaloneLinuxBiometrics() : null;
   private readonly pendingEnrollment = new Set<UserId>();
-  private readonly pendingUnenrollFallback = new Set<UserId>();
-  private readonly pendingUnenrollState?: GlobalState<Record<UserId, boolean> | null>;
+  private readonly pendingUnenrollState: GlobalState<Record<UserId, boolean> | null>;
   private flushPendingPromise: Promise<void> | null = null;
   BIOMETRICS_NO_INTERACTION_TIMEOUT = 500;
   BIOMETRICS_INTERACTION_TIMEOUT = 60_000;
@@ -60,10 +59,10 @@ export class BackgroundBrowserBiometricsService extends BiometricsService {
     private vaultTimeoutSettingsService: () => VaultTimeoutSettingsService,
     private ipcService: () => IpcService,
     private platformUtilsService: PlatformUtilsService,
-    globalStateProvider?: GlobalStateProvider,
+    globalStateProvider: GlobalStateProvider,
   ) {
     super();
-    this.pendingUnenrollState = globalStateProvider?.get(PENDING_STANDALONE_UNENROLL);
+    this.pendingUnenrollState = globalStateProvider.get(PENDING_STANDALONE_UNENROLL);
   }
 
   /**
@@ -133,9 +132,7 @@ export class BackgroundBrowserBiometricsService extends BiometricsService {
         return response.response;
       }
       return BiometricsStatus.Available;
-      // FIXME: Remove when updating file. Eslint update
-      // eslint-disable-next-line @typescript-eslint/no-unused-vars
-    } catch (e) {
+    } catch {
       return BiometricsStatus.DesktopDisconnected;
     }
   }
@@ -292,9 +289,7 @@ export class BackgroundBrowserBiometricsService extends BiometricsService {
           userId: id,
         })
       ).response;
-      // FIXME: Remove when updating file. Eslint update
-      // eslint-disable-next-line @typescript-eslint/no-unused-vars
-    } catch (e) {
+    } catch {
       return BiometricsStatus.DesktopDisconnected;
     }
   }
@@ -328,9 +323,10 @@ export class BackgroundBrowserBiometricsService extends BiometricsService {
     }
     await this.flushPendingUnenrolls();
     if (
-      this.pendingEnrollment.has(userId) ||
       !(await this.isStandaloneEnabled(userId)) ||
-      (await this.isPendingUnenroll(userId))
+      (await this.isPendingUnenroll(userId)) ||
+      // Another refresh may have started during either state read.
+      this.pendingEnrollment.has(userId)
     ) {
       return false;
     }
@@ -377,10 +373,6 @@ export class BackgroundBrowserBiometricsService extends BiometricsService {
     }
   }
 
-  isStandaloneEnabledForUser(userId: UserId): Promise<boolean> {
-    return this.isStandaloneEnabled(userId);
-  }
-
   /**
    * True when locking must skip extension reload because the standalone unlock key only lives in
    * the native helper's memory and would be lost on port disconnect. Checks where the key lives
@@ -398,48 +390,27 @@ export class BackgroundBrowserBiometricsService extends BiometricsService {
     return reply?.kind === "status" && reply.enrolled && !reply.persistent;
   }
 
-  private async getPendingUnenrollMap(): Promise<Record<UserId, boolean>> {
-    if (this.pendingUnenrollState) {
-      return (
-        (await firstValueFrom(this.pendingUnenrollState.state$)) ?? ({} as Record<UserId, boolean>)
-      );
-    }
-    const map = {} as Record<UserId, boolean>;
-    for (const id of this.pendingUnenrollFallback) {
-      map[id] = true;
-    }
-    return map;
-  }
-
   private async isPendingUnenroll(userId: UserId): Promise<boolean> {
-    const pending = await this.getPendingUnenrollMap();
-    return Boolean(pending[userId]);
+    const pending = await firstValueFrom(this.pendingUnenrollState.state$);
+    return pending?.[userId] === true;
   }
 
   private async markPendingUnenroll(userId: UserId): Promise<void> {
-    if (this.pendingUnenrollState) {
-      await this.pendingUnenrollState.update((current) => ({
-        ...(current ?? {}),
-        [userId]: true,
-      }));
-      return;
-    }
-    this.pendingUnenrollFallback.add(userId);
+    await this.pendingUnenrollState.update((current) => ({
+      ...current,
+      [userId]: true,
+    }));
   }
 
   private async clearPendingUnenroll(userId: UserId): Promise<void> {
-    if (this.pendingUnenrollState) {
-      await this.pendingUnenrollState.update((current) => {
-        if (!current || !(userId in current)) {
-          return current;
-        }
-        const next = { ...current };
-        delete next[userId];
-        return Object.keys(next).length > 0 ? next : null;
-      });
-      return;
-    }
-    this.pendingUnenrollFallback.delete(userId);
+    await this.pendingUnenrollState.update((current) => {
+      if (!current || !(userId in current)) {
+        return current;
+      }
+      const next = { ...current };
+      delete next[userId];
+      return Object.keys(next).length > 0 ? next : null;
+    });
   }
 
   private async revokeStandaloneEnrollment(userId: UserId): Promise<StandaloneReply | null> {
@@ -462,7 +433,8 @@ export class BackgroundBrowserBiometricsService extends BiometricsService {
       return this.flushPendingPromise;
     }
     this.flushPendingPromise = (async () => {
-      const pendingIds = Object.keys(await this.getPendingUnenrollMap()) as UserId[];
+      const pending = await firstValueFrom(this.pendingUnenrollState.state$);
+      const pendingIds = Object.keys(pending ?? {}) as UserId[];
       for (const id of pendingIds) {
         if (this.pendingEnrollment.has(id)) {
           continue;

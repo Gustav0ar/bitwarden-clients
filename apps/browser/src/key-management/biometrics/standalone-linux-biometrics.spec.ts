@@ -61,6 +61,42 @@ describe("StandaloneLinuxBiometrics", () => {
     await expect(unlock).resolves.toBeNull();
   });
 
+  it.each([{ persistent: "false" }, { keyringLocked: null }])(
+    "rejects malformed status flags %j",
+    async (flags) => {
+      const status = client.request({ op: "status", userId });
+      host.reply({ kind: "status", available: true, enrolled: true, ...flags });
+      await expect(status).resolves.toBeNull();
+    },
+  );
+
+  it("shares adjacent status requests only for the same account and before the next write", async () => {
+    const status = () => client.request({ op: "status", userId });
+    const results = Promise.all([
+      status(),
+      status(),
+      client.unenroll(userId),
+      status(),
+      client.request({ op: "status" }),
+    ]);
+    const reply = { kind: "status", available: true, enrolled: true };
+    host.reply(reply);
+    expect(host.port.postMessage).toHaveBeenLastCalledWith({ op: "unenroll", userId });
+    host.reply({ kind: "ok" });
+    host.reply({ ...reply, enrolled: false });
+    expect(host.port.postMessage).toHaveBeenLastCalledWith({ op: "status" });
+    host.disconnect();
+
+    await expect(results).resolves.toMatchObject([
+      reply,
+      reply,
+      { kind: "ok" },
+      { enrolled: false },
+      null,
+    ]);
+    expect(host.port.postMessage).toHaveBeenCalledTimes(4);
+  });
+
   it("disconnects when idle in persistent mode but stays connected in memory-only mode", async () => {
     const memoryStatus = client.request({ op: "status", userId });
     host.reply({
