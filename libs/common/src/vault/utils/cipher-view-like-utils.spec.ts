@@ -11,7 +11,7 @@ import { BankAccountView } from "../models/view/bank-account.view";
 import { CipherView } from "../models/view/cipher.view";
 import { Fido2CredentialView } from "../models/view/fido2-credential.view";
 import { IdentityView } from "../models/view/identity.view";
-import { LoginUriView, UriMatchSpecificity } from "../models/view/login-uri.view";
+import { LoginUriView, UriMatchSpecificity, UriMatchTarget } from "../models/view/login-uri.view";
 import { LoginView } from "../models/view/login.view";
 
 import { CipherViewLikeUtils } from "./cipher-view-like-utils";
@@ -644,31 +644,27 @@ describe("CipherViewLikeUtils", () => {
       sibling.uri = "expenses.example.test";
       cipherView.login.uris = [neverExact, sibling];
 
-      expect(
-        CipherViewLikeUtils.getUriMatchSpecificity(
-          cipherView,
-          "https://media.local.example.test",
-          emptySet,
-          UriMatchStrategy.Domain,
-        ),
-      ).toBe(UriMatchSpecificity.Domain);
+      const target = new UriMatchTarget("https://media.local.example.test", emptySet);
+      expect(CipherViewLikeUtils.getUriMatchSpecificity(cipherView.login, target)).toBe(
+        UriMatchSpecificity.Domain,
+      );
 
-      const listView = {
-        type: {
-          login: {
-            uris: [{ uri: "expenses.example.test" }, { uri: "media.local.example.test" }],
-          },
-        },
-      } as CipherListView;
+      const listLogin = {
+        hasFido2: false,
+        uris: [{ uri: "expenses.example.test" }, { uri: "media.local.example.test" }],
+      };
+      expect(CipherViewLikeUtils.getUriMatchSpecificity(listLogin, target)).toBe(
+        UriMatchSpecificity.Host,
+      );
 
-      expect(
-        CipherViewLikeUtils.getUriMatchSpecificity(
-          listView,
-          "https://media.local.example.test",
-          emptySet,
-          UriMatchStrategy.Domain,
-        ),
-      ).toBe(UriMatchSpecificity.Host);
+      const hostOnly = new UriMatchTarget(target.uri, emptySet, UriMatchStrategy.Host);
+      const widened = {
+        hasFido2: false,
+        uris: [{ uri: "expenses.example.test", match: UriMatchStrategy.Domain }],
+      };
+      expect(CipherViewLikeUtils.getUriMatchSpecificity(widened, hostOnly)).toBe(
+        UriMatchSpecificity.Host,
+      );
     });
   });
 

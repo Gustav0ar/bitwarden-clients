@@ -9,7 +9,7 @@ import { Login } from "../domain/login";
 
 import { Fido2CredentialView } from "./fido2-credential.view";
 import { ItemView } from "./item.view";
-import { LoginUriView, UriMatchSpecificity, UriMatchSpecificityLevel } from "./login-uri.view";
+import { LoginUriView, UriMatchSpecificity, UriMatchTarget } from "./login-uri.view";
 
 export class LoginView extends ItemView {
   @linkedFieldOption(LinkedId.Username, { sortPosition: 0 })
@@ -90,38 +90,13 @@ export class LoginView extends ItemView {
       return false;
     }
 
-    return this.uris.some((uri) =>
-      uri.matchesUri(targetUri, equivalentDomains, defaultUriMatch, overrideNeverMatchStrategy),
+    const target = new UriMatchTarget(
+      targetUri,
+      equivalentDomains,
+      defaultUriMatch,
+      overrideNeverMatchStrategy,
     );
-  }
-
-  /** Returns the highest URI match specificity across all URIs on this login. */
-  getUriMatchSpecificity(
-    targetUri: string,
-    equivalentDomains: Set<string>,
-    defaultUriMatch?: UriMatchStrategySetting,
-    overrideNeverMatchStrategy?: true,
-  ): UriMatchSpecificityLevel {
-    if (this.uris == null) {
-      return UriMatchSpecificity.None;
-    }
-
-    let best: UriMatchSpecificityLevel = UriMatchSpecificity.None;
-    for (const uri of this.uris) {
-      const specificity = uri.getMatchSpecificity(
-        targetUri,
-        equivalentDomains,
-        defaultUriMatch,
-        overrideNeverMatchStrategy,
-      );
-      if (specificity > best) {
-        best = specificity;
-        if (best === UriMatchSpecificity.Host) {
-          break;
-        }
-      }
-    }
-    return best;
+    return this.uris.some((uri) => uri.getMatchSpecificity(target) !== UriMatchSpecificity.None);
   }
 
   static fromJSON(obj: Partial<DeepJsonify<LoginView>> | undefined): LoginView {

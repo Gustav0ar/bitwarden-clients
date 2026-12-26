@@ -53,7 +53,11 @@ import { SortedCiphersCache } from "../models/domain/sorted-ciphers-cache";
 import { CipherWithIdRequest } from "../models/request/cipher-with-id.request";
 import { AttachmentView } from "../models/view/attachment.view";
 import { CipherView } from "../models/view/cipher.view";
-import { UriMatchSpecificity, UriMatchSpecificityLevel } from "../models/view/login-uri.view";
+import {
+  UriMatchSpecificity,
+  UriMatchSpecificityLevel,
+  UriMatchTarget,
+} from "../models/view/login-uri.view";
 import { PasswordHistoryView } from "../models/view/password-history.view";
 import { AddEditCipherInfo } from "../types/add-edit-cipher-info";
 import { CipherViewLike, CipherViewLikeUtils } from "../utils/cipher-view-like-utils";
@@ -542,6 +546,12 @@ export class CipherService implements CipherServiceAbstraction {
       this.domainSettingsService.resolvedDefaultUriMatchStrategy$,
     );
 
+    const target = new UriMatchTarget(
+      url,
+      equivalentDomains,
+      defaultMatch,
+      overrideNeverMatchStrategy,
+    );
     const matches: { cipher: C; specificity: UriMatchSpecificityLevel | null }[] = [];
     let bestLoginSpecificity: UriMatchSpecificityLevel = UriMatchSpecificity.None;
 
@@ -554,42 +564,27 @@ export class CipherService implements CipherServiceAbstraction {
         continue;
       }
 
-      const type = CipherViewLikeUtils.getType(cipher);
       const login = CipherViewLikeUtils.getLogin(cipher);
-      const cipherIsLogin = login !== null;
-
-      if (Array.isArray(includeOtherTypes) && includeOtherTypes.includes(type) && !cipherIsLogin) {
-        matches.push({ cipher, specificity: null });
+      if (!login) {
+        if (includeOtherTypes?.includes(CipherViewLikeUtils.getType(cipher))) {
+          matches.push({ cipher, specificity: null });
+        }
         continue;
       }
 
-      if (cipherIsLogin) {
-        const specificity = CipherViewLikeUtils.getUriMatchSpecificity(
-          cipher,
-          url,
-          equivalentDomains,
-          defaultMatch,
-          overrideNeverMatchStrategy,
-        );
-        if (specificity !== UriMatchSpecificity.None) {
-          matches.push({ cipher, specificity });
-          if (specificity > bestLoginSpecificity) {
-            bestLoginSpecificity = specificity;
-          }
+      const specificity = CipherViewLikeUtils.getUriMatchSpecificity(login, target);
+      if (specificity !== UriMatchSpecificity.None) {
+        matches.push({ cipher, specificity });
+        if (specificity > bestLoginSpecificity) {
+          bestLoginSpecificity = specificity;
         }
       }
     }
 
-    // Prefer exact host (then hostname) login matches when present, falling back to broader
-    // base-domain matches only when nothing matches the current host.
+    // Keep non-logins in their original position alongside the strongest login matches.
     return matches
-      .filter(
-        (match) =>
-          match.specificity === null ||
-          bestLoginSpecificity <= UriMatchSpecificity.Domain ||
-          match.specificity === bestLoginSpecificity,
-      )
-      .map((match) => match.cipher);
+      .filter(({ specificity }) => specificity === null || specificity === bestLoginSpecificity)
+      .map(({ cipher }) => cipher);
   }
 
   private async getAllDecryptedCiphersOfType(

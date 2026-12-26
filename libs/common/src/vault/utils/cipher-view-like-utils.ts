@@ -21,6 +21,7 @@ import {
   LoginUriView,
   UriMatchSpecificity,
   UriMatchSpecificityLevel,
+  UriMatchTarget,
 } from "../models/view/login-uri.view";
 import { LoginView } from "../models/view/login.view";
 
@@ -277,10 +278,6 @@ export class CipherViewLikeUtils {
     return login.uris?.map((u) => toLoginUriView(u)).find((uri) => uri.canLaunch)?.launchUri;
   };
 
-  /**
-   * @returns `true` when the `targetUri` matches for any URI on the cipher.
-   * Uses the existing logic from `LoginView.matchesUri` for both `CipherView` and `CipherListView`
-   */
   static matchesUri = (
     cipher: CipherViewLike,
     targetUri: string,
@@ -288,89 +285,34 @@ export class CipherViewLikeUtils {
     defaultUriMatch: UriMatchStrategySetting = UriMatchStrategy.Domain,
     overrideNeverMatchStrategy?: true,
   ): boolean => {
-    if (CipherViewLikeUtils.getType(cipher) !== CipherType.Login) {
-      return false;
-    }
-
-    if (!this.isCipherListView(cipher)) {
-      return cipher.login.matchesUri(
-        targetUri,
-        equivalentDomains,
-        defaultUriMatch,
-        overrideNeverMatchStrategy,
-      );
-    }
-
     const login = this.getLogin(cipher);
     if (!login?.uris?.length) {
       return false;
     }
-
-    const loginUriViews = login.uris
-      .filter((u) => !!u.uri)
-      .map((u) => {
-        const view = new LoginUriView();
-        view.match = u.match ?? defaultUriMatch;
-        view.uri = u.uri!; // above `filter` ensures `u.uri` is not null or undefined
-        return view;
-      });
-
-    return loginUriViews.some((uriView) =>
-      uriView.matchesUri(targetUri, equivalentDomains, defaultUriMatch, overrideNeverMatchStrategy),
+    const target = new UriMatchTarget(
+      targetUri,
+      equivalentDomains,
+      defaultUriMatch,
+      overrideNeverMatchStrategy,
+    );
+    return login.uris.some(
+      (uri) => toLoginUriView(uri).getMatchSpecificity(target) !== UriMatchSpecificity.None,
     );
   };
 
-  /**
-   * Returns the highest URI match specificity for a login cipher (`CipherView` or `CipherListView`),
-   * or `UriMatchSpecificity.None` when the cipher is not a login or does not match `targetUri`.
-   */
+  /** Keep the strongest match across all saved URIs for either login representation. */
   static getUriMatchSpecificity = (
-    cipher: CipherViewLike,
-    targetUri: string,
-    equivalentDomains: Set<string>,
-    defaultUriMatch: UriMatchStrategySetting = UriMatchStrategy.Domain,
-    overrideNeverMatchStrategy?: true,
+    login: LoginListView | LoginView,
+    target: UriMatchTarget,
   ): UriMatchSpecificityLevel => {
-    if (CipherViewLikeUtils.getType(cipher) !== CipherType.Login) {
-      return UriMatchSpecificity.None;
-    }
-
-    if (
-      !this.isCipherListView(cipher) &&
-      typeof cipher.login?.getUriMatchSpecificity === "function"
-    ) {
-      return cipher.login.getUriMatchSpecificity(
-        targetUri,
-        equivalentDomains,
-        defaultUriMatch,
-        overrideNeverMatchStrategy,
-      );
-    }
-
-    const login = this.getLogin(cipher);
-    if (!login?.uris?.length) {
-      return UriMatchSpecificity.None;
-    }
-
     let best: UriMatchSpecificityLevel = UriMatchSpecificity.None;
-    for (const u of login.uris) {
-      if (!u.uri) {
-        continue;
+    for (const uri of login.uris ?? []) {
+      const specificity = toLoginUriView(uri).getMatchSpecificity(target);
+      if (specificity === UriMatchSpecificity.Host) {
+        return specificity;
       }
-      const view = new LoginUriView();
-      view.match = u.match ?? undefined;
-      view.uri = u.uri;
-      const specificity = view.getMatchSpecificity(
-        targetUri,
-        equivalentDomains,
-        defaultUriMatch,
-        overrideNeverMatchStrategy,
-      );
       if (specificity > best) {
         best = specificity;
-        if (best === UriMatchSpecificity.Host) {
-          break;
-        }
       }
     }
     return best;
@@ -595,7 +537,7 @@ const toLoginUriView = (uri: LoginListUriView | LoginUriView): LoginUriView => {
   }
 
   const loginUriView = new LoginUriView();
-  if (uri.match) {
+  if (uri.match != null) {
     loginUriView.match = uri.match;
   }
   if (uri.uri) {
